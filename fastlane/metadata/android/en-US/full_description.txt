@@ -1,0 +1,18 @@
+Tring++ is the private companion add-on for Tring (Phone & SMS). It requires Tring installed as your phone app (available on Google Play or GitHub Releases).
+
+Why a separate app? Google Play does not allow call recorders that use Android's Accessibility API, so Tring++ lives outside Play and adds these power features right inside Tring's call screen.
+
+CALL RECORDING & OFFLINE TRANSCRIPTS
+• One-tap Record button on Tring's call screen, plus automatic recording (all calls, strangers only, or specific contacts).
+• Offline Hindi, English, and Hinglish transcription with Shruti built in, plus optional high-accuracy AI4Bharat IndicConformer for Hindi.
+• On-device Gemini Nano call summaries and "Lately" recaps on supported phones (such as Pixel 9 and newer).
+• Rich playback with contact photos, search & filters, -10s/+10s seek, 1x–2x speed, clickable timestamps, and easy sharing.
+
+LIVE CALL SCREENING & AI CALL ASSIST (OPTIONAL, VIA SHIZUKU — NO ROOT)
+• Screen unknown callers: answers quietly, transcribes live as they speak, rings if important, or saves a voicemail.
+• Unanswered call voicemail: picks up after 27 seconds and takes a message for you.
+• Live IVR Phone Menu: turns automated helpline prompts ("Press 1 for English…") into tappable buttons directly on Tring's call screen.
+• Hold for Me: waits on hold music and alerts you the moment a human picks up.
+
+100% ON THIS PHONE
+No accounts, no cloud uploads, no ads, no tracking. Recordings, transcripts, and summaries stay strictly on your device.

@@ -1,0 +1,3 @@
+• New 4-step guided onboarding with direct links to install Tring (Google Play & GitHub APK), live connection check, Android 13+ Restricted Settings guide, and optional Shizuku AI call assist setup
+• Added Tring phone app card at the top of Settings (with Open / install links) and a Setup guide replay option under More
+• Upgraded to stable Compose 2026.12.00 (Material 3 1.5.0)

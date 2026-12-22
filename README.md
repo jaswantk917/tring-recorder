@@ -1,6 +1,11 @@
 <h1 align="center">Tring++</h1>
 
-<p align="center">Call recording for <a href="https://play.google.com/store/apps/details?id=io.github.jaswantk917.chitthighanti">Tring</a>, as a small add-on you install yourself.</p>
+<p align="center">Call recording, live screening, and AI call assist for <a href="https://play.google.com/store/apps/details?id=io.github.jaswantk917.chitthighanti">Tring</a> (requires Tring).</p>
+
+<p align="center">
+  <a href="https://github.com/jaswantk917/tring-recorder/releases/latest">Download APK (GitHub Releases)</a> ·
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/jaswantk917/tring-recorder">Get via Obtainium</a>
+</p>
 
 Android lets only the phone's own system app record the call line. Any other app has one way in: an Accessibility service may use the microphone during a call. Google Play doesn't allow call recorders built that way, so Tring++ lives here instead of on Play, and does only this one thing.
 
@@ -73,6 +78,10 @@ Switch Tring++ off in Accessibility, or uninstall it. Tring's Record button and 
 ## Source
 
 The code lives in [`recorder/`](https://github.com/jaswantk917/chitthi-ghanti/tree/main/recorder) in Tring's repository, beside the app it works with.
+
+## License
+
+Copyright © 2026 Jaswant. All Rights Reserved — source-available for transparency and personal use of official builds only. See [LICENSE](LICENSE).
 
 ## Credits
 

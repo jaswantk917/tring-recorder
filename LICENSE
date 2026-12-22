@@ -1,0 +1,28 @@
+Copyright (c) 2026 Jaswant. All Rights Reserved.
+
+Source-Available / Non-Redistribution License
+
+This repository hosts official releases, documentation, and store metadata for
+Tring++ (the companion add-on for Tring).
+
+1. Personal Use of Official Builds
+   You may download and use official builds of Tring++ distributed by the
+   author (via official GitHub Releases or approved store mirrors pointing to
+   official GitHub Releases) for personal, non-commercial use.
+
+2. No Copying, Forking for Distribution, or Redistribution
+   Except as explicitly permitted above, you may NOT:
+   - Copy, reproduce, or redistribute the source code, assets, or compiled
+     binaries in whole or in part;
+   - Modify, adapt, rebrand, or create derivative works;
+   - Publish, mirror, or distribute forks, modified builds, or repackaged APKs
+     to any app store, website, or third-party channel;
+   - Use any part of this codebase or assets in another project or commercial
+     product.
+
+3. No Warranty
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+For permission requests, contact the repository owner.
