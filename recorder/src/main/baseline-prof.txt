@@ -1,0 +1,4 @@
+# Tring++'s own code, compiled ahead of time from the first launch after an install or update: the
+# screening screen comes up mid-call, and the recordings list is the first thing you open.
+HSPLio/github/jaswantk917/tring/recorder/**;->**(**)**
+Lio/github/jaswantk917/tring/recorder/**;
