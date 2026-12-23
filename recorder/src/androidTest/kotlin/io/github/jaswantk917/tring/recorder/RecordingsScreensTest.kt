@@ -232,7 +232,7 @@ class RecordingsScreensTest {
     fun theVoicemailSwitchFits() {
         var on by mutableStateOf(true)
         content { VoicemailRow(on) { on = it } }
-        rule.onNodeWithText("Take a message when you don't pick up").assertIsDisplayed()
+        rule.onNodeWithText("Voicemail").assertIsDisplayed()
         rule.onNode(isToggleable()).assertIsOn().performClick()
         rule.onNode(isToggleable()).assertIsOff()
         snap("settings-voicemail")
@@ -247,22 +247,29 @@ class RecordingsScreensTest {
         assertFalse(CallAssist.isOn(context))
         CallAssist.setOn(context, true)
 
+        UiPrefs.setDarkMode(context, DarkMode.SYSTEM)
         UiPrefs.setAmoled(context, false)
         assertFalse(UiPrefs.isAmoled(context))
 
         content { SetupPage(0, onBack = {}, ask = {}) }
-        rule.onNodeWithText("Recording").assertIsDisplayed()
+        rule.onNodeWithText("Look").assertIsDisplayed()
+        rule.onNodeWithText("Pure black").assertIsDisplayed()
+        rule.onNodeWithText("Light").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Pure black").assertDoesNotExist()
+        rule.onNodeWithText("Auto").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Pure black").assertIsDisplayed()
         snap("settings-top")
 
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("IVR menu & Hold for me"))
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("IVR & Hold for Me"))
         rule.onNodeWithText("Call assist").assertIsDisplayed()
-        rule.onNodeWithText("IVR menu & Hold for me").assertIsDisplayed()
+        rule.onNodeWithText("IVR & Hold for Me").assertIsDisplayed()
         snap("settings-call-assist")
 
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Tring++ ${BuildConfig.VERSION_NAME}"))
-        rule.onNodeWithText("AMOLED black").assertIsDisplayed()
-        rule.onNodeWithText("Guide and source").assertIsDisplayed()
-        rule.onNodeWithText("Tring++ ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Tring++ ${BuildConfig.VERSION_NAME}", substring = true))
+        rule.onNodeWithText("Source code").assertIsDisplayed()
+        rule.onNodeWithText("Tring++ ${BuildConfig.VERSION_NAME} · On-device · Open source").assertIsDisplayed()
         snap("settings-bottom")
     }
 }

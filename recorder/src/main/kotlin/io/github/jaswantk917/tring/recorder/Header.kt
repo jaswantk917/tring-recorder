@@ -58,11 +58,9 @@ import androidx.graphics.shapes.RoundedPolygon
  * ui/components/PressMorph.kt) rather than shared: the two apps ship separately.
  */
 
-/** the progressive blur is heavy for Mali GPUs; Ghanti turns it on by default only on Pixels, so does this */
-val blurs = Build.MANUFACTURER.equals("Google", ignoreCase = true)
-
 /** content melts into a progressive blur where it slides under the header ([top]) and the bottom edge */
-fun Modifier.edgeBlur(top: () -> Dp, bottom: Dp): Modifier = if (!blurs) this else blur {
+@Composable
+fun Modifier.edgeBlur(top: () -> Dp, bottom: Dp): Modifier = if (!LocalBlur.current) this else blur {
     val height = size.height.value
     if (height > 0f) {
         val topEnd = (top().value / height).coerceIn(0.01f, 0.4f)

@@ -319,21 +319,35 @@ class RecordingsActivity : ComponentActivity() {
 
 @Composable
 fun RecorderTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
     val context = LocalContext.current
-    remember(context) { UiPrefs.isAmoled(context) }
+    remember(context) { UiPrefs.ensureLoaded(context) }
+    val darkMode by UiPrefs.darkMode.collectAsState()
+    val palette by UiPrefs.palette.collectAsState()
     val amoled by UiPrefs.amoled.collectAsState()
-    val base = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
+    val blur by UiPrefs.blur.collectAsState()
+
+    val dark = darkMode.isDark()
+    val base = palette.colorScheme(context, dark)
+    val trueBlack = dark && amoled
+    val scheme = if (trueBlack) with(SuitePalettes) { base.toAmoled() } else base
+
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (!view.isInEditMode) {
+        androidx.compose.runtime.SideEffect {
+            val activity = view.context as? android.app.Activity ?: return@SideEffect
+            val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
     }
-    val scheme = if (dark && amoled) {
-        base.copy(surface = Color.Black, background = Color.Black, surfaceContainerLowest = Color.Black)
-    } else {
-        base
+
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalDarkTheme provides dark,
+        LocalBlur provides blur,
+        androidx.compose.material3.LocalTonalElevationEnabled provides !trueBlack,
+    ) {
+        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), content = content)
     }
-    MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), content = content)
 }
 
 @Composable

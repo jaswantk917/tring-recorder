@@ -1,0 +1,2 @@
+• Redesigned Settings to match Samay and Tring's suite-standard Material 3 Expressive style with segmented cards, concise rows, and hidden already-granted permission prompts
+• Added Auto / Light / Dark theme mode, morphing colour palette swatches, and an Edge blur toggle to the Look card
