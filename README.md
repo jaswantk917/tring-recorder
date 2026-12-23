@@ -77,7 +77,13 @@ Switch Tring++ off in Accessibility, or uninstall it. Tring's Record button and 
 
 ## Source
 
-The code lives in [`recorder/`](https://github.com/jaswantk917/chitthi-ghanti/tree/main/recorder) in Tring's repository, beside the app it works with.
+The code lives in [`recorder/`](recorder/) in this repository.
+
+```sh
+./gradlew :recorder:assembleDebug      # debug APK (installs beside release)
+./gradlew :recorder:testDebugUnitTest  # unit tests
+./gradlew :recorder:assembleRelease    # signed release APK
+```
 
 ## License
 
