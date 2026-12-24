@@ -38,6 +38,58 @@ object CallAssist {
     enum class Mode(val wire: String) { Off("off"), Ivr("ivr"), Hold("hold") }
     enum class HoldStage(val wire: String) { Listening("listening"), Music("music"), Prompt("prompt"), HumanReady("human") }
 
+    internal data class PathStep(
+        val path: String,
+        val awaitingInput: Boolean,
+        val movedLevel: Boolean,
+        val clearCursor: Boolean,
+    )
+
+    internal fun stepPath(
+        currentPath: String,
+        digit: Char,
+        action: IvrParser.Action?,
+        awaitingInput: Boolean,
+        rapidTyping: Boolean,
+    ): PathStep = when {
+        action == IvrParser.Action.Back -> PathStep(
+            path = currentPath.dropLast(1),
+            awaitingInput = false,
+            movedLevel = true,
+            clearCursor = true,
+        )
+        action == IvrParser.Action.Main -> PathStep(
+            path = "",
+            awaitingInput = false,
+            movedLevel = true,
+            clearCursor = true,
+        )
+        action == IvrParser.Action.Repeat -> PathStep(
+            path = currentPath,
+            awaitingInput = false,
+            movedLevel = false,
+            clearCursor = true,
+        )
+        action == IvrParser.Action.Agent -> PathStep(
+            path = currentPath,
+            awaitingInput = false,
+            movedLevel = false,
+            clearCursor = false,
+        )
+        action == null && (awaitingInput || rapidTyping) -> PathStep(
+            path = currentPath,
+            awaitingInput = true,
+            movedLevel = false,
+            clearCursor = false,
+        )
+        else -> PathStep(
+            path = if (currentPath.length < MAX_PATH_DEPTH) currentPath + digit else currentPath,
+            awaitingInput = false,
+            movedLevel = true,
+            clearCursor = true,
+        )
+    }
+
     private class Session(
         val context: Context,
         val mode: Mode,
@@ -49,6 +101,9 @@ object CallAssist {
         var polishJob: Job? = null
 
         var path: String = ""
+        var awaitingInput: Boolean = false
+        var lastDigitMs: Long = 0L
+        var brandHint: String = ""
         var wordCursor: Int = 0
         var lastFullText: String = ""
         var currentTranscript: String = ""
@@ -116,7 +171,9 @@ object CallAssist {
                 }
         } else if (mode == Mode.Ivr) {
             // Immediately offer cached menu options from previous calls to this number
-            active.options = IvrCache(app).lookup(number, "")
+            val cache = IvrCache(app)
+            active.options = cache.lookup(number, "")
+            active.brandHint = cache.brandOf(number).orEmpty()
         }
 
         val hearing = Hearing(app, keepAlive = true) { allWords -> onWords(active, allWords) }
@@ -167,21 +224,39 @@ object CallAssist {
     }
 
     @Synchronized
-    fun onDigitPressed(context: Context, digit: Char) {
+    fun onDigitPressed(context: Context, digit: Char, actionOverride: IvrParser.Action? = null) {
         val active = session ?: return
         if (active.mode != Mode.Ivr) return
         val app = context.applicationContext
-        // Persist whatever live options we discovered at this level before descending
-        if (active.options.any { !it.cached }) {
-            IvrCache(app).save(active.number, active.path, active.options)
+        val now = SystemClock.elapsedRealtime()
+        val rapidTyping = active.lastDigitMs > 0L && (now - active.lastDigitMs) <= RAPID_DIGIT_MS
+        active.lastDigitMs = now
+
+        val chosen = active.options.firstOrNull { it.digit == digit }
+        val resolvedAction = actionOverride ?: chosen?.action
+        val step = stepPath(
+            currentPath = active.path,
+            digit = digit,
+            action = resolvedAction,
+            awaitingInput = active.awaitingInput,
+            rapidTyping = rapidTyping,
+        )
+
+        if (step.movedLevel && active.options.any { !it.cached }) {
+            IvrCache(app).save(active.number, active.path, active.options, brand = active.brandHint)
         }
-        active.polishJob?.cancel()
-        active.path += digit
-        active.wordCursor = active.lastFullText.length
-        active.currentTranscript = ""
-        active.currentCaption = ""
-        active.lastSavedKey = ""
-        active.options = IvrCache(app).lookup(active.number, active.path)
+        active.awaitingInput = step.awaitingInput
+        if (step.clearCursor) {
+            active.polishJob?.cancel()
+            active.wordCursor = active.lastFullText.length
+            active.currentTranscript = ""
+            active.currentCaption = ""
+            active.lastSavedKey = ""
+        }
+        if (step.movedLevel) {
+            active.path = step.path
+            active.options = IvrCache(app).lookup(active.number, active.path)
+        }
         broadcast(active)
     }
 
@@ -195,12 +270,13 @@ object CallAssist {
                     val o = arr.optJSONObject(i) ?: continue
                     val d = o.optString("d").firstOrNull() ?: continue
                     val l = o.optString("l").takeIf { it.isNotBlank() } ?: continue
-                    add(IvrParser.Option(d, l, cached = false))
+                    val action = if (o.has("a")) IvrParser.Action.fromWire(o.optString("a")) else IvrParser.classifyAction(l)
+                    add(IvrParser.Option(d, l, cached = false, action = action))
                 }
             }
         }.getOrDefault(emptyList())
         if (parsed.isEmpty()) return
-        IvrCache(context.applicationContext).save(number, path, parsed)
+        IvrCache(context.applicationContext).save(number, path, parsed, brand = session?.brandHint)
     }
 
     @Synchronized
@@ -211,7 +287,7 @@ object CallAssist {
         old.running = false
         old.polishJob?.cancel()
         if (old.mode == Mode.Ivr && old.options.any { !it.cached }) {
-            IvrCache(app).save(old.number, old.path, old.options)
+            IvrCache(app).save(old.number, old.path, old.options, brand = old.brandHint)
         }
         runCatching { Shell.service?.stopDownlink() }
         old.hearing?.stop()
@@ -257,18 +333,25 @@ object CallAssist {
     }
 
     private fun handleIvrWords(active: Session, slice: String) {
+        if (active.brandHint.isBlank() && active.path.isEmpty()) {
+            IvrParser.extractBrandHint(slice)?.let { active.brandHint = it }
+        }
         val parsed = IvrParser.parse(slice)
+        val inputPrompt = IvrParser.isNumericInputPrompt(slice)
         if (parsed.isNotEmpty()) {
+            active.awaitingInput = inputPrompt
             // Once live options appear, replace cached hints with the live menu
             val liveBase = active.options.filter { !it.cached }
             val merged = IvrParser.merge(liveBase, parsed)
             active.options = merged
-            val key = merged.joinToString { "${it.digit}:${it.label}" }
+            val key = merged.joinToString { "${it.digit}:${it.label}:${it.action.wire}" }
             if (key != active.lastSavedKey) {
                 active.lastSavedKey = key
-                IvrCache(active.context).save(active.number, active.path, merged)
+                IvrCache(active.context).save(active.number, active.path, merged, brand = active.brandHint)
                 Log.i(TAG, "ivr options=$key")
             }
+        } else if (inputPrompt) {
+            active.awaitingInput = true
         }
         // Gemini Nano runs in foreground Tring (:app) on active.currentTranscript so AICore doesn't return Error 30
         broadcast(active)
@@ -373,6 +456,8 @@ object CallAssist {
             active.path,
             active.holdReason,
             active.currentTranscript,
+            active.brandHint,
+            active.awaitingInput,
         )
     }
 
@@ -385,10 +470,18 @@ object CallAssist {
         path: String,
         reason: String,
         transcript: String = "",
+        brand: String = "",
+        awaitingInput: Boolean = false,
     ) {
         val optsJson = JSONArray().apply {
             options.forEach { o ->
-                put(JSONObject().put("d", o.digit.toString()).put("l", o.label).put("c", o.cached))
+                put(
+                    JSONObject()
+                        .put("d", o.digit.toString())
+                        .put("l", o.label)
+                        .put("c", o.cached)
+                        .put("a", o.action.wire),
+                )
             }
         }.toString()
         for (pkg in listOf(TRING_PLAY, TRING_DEBUG)) {
@@ -401,7 +494,9 @@ object CallAssist {
                     .putExtra("transcript", transcript)
                     .putExtra("options", optsJson)
                     .putExtra("path", path)
-                    .putExtra("reason", reason),
+                    .putExtra("reason", reason)
+                    .putExtra("brand", brand)
+                    .putExtra("awaiting_input", awaitingInput),
             )
         }
     }
@@ -418,4 +513,6 @@ object CallAssist {
     private const val NANO_DEBOUNCE_MS = 1_600L
     private const val NANO_TIMEOUT_MS = 1_800L
     private const val UNCERTAIN_ALERT_MS = 2_400L
+    private const val MAX_PATH_DEPTH = 8
+    private const val RAPID_DIGIT_MS = 900L
 }
