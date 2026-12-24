@@ -523,11 +523,17 @@ private fun ScreeningSection(
                     ) {
                         LoadingIndicator(Modifier.size(32.dp))
                         Spacer(Modifier.width(12.dp))
-                        Text(
-                            "Call this phone · %d:%02d".format(left / 60, left % 60),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Call this phone · %d:%02d".format(left / 60, left % 60),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                "Screens the next incoming call",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         TextButton(onClick = {
                             Screening.cancelTry(context)
                             tryUntil = 0
@@ -538,10 +544,12 @@ private fun ScreeningSection(
                 SettingsActionRow(
                     icon = Icons.AutoMirrored.Rounded.PhoneCallback,
                     title = "Test screening",
-                    trailingText = "Next call",
+                    subtitle = "Screens your next call, even from contacts",
+                    trailingText = "Arm",
                     position = CardPosition.MIDDLE,
                     onClick = {
                         Screening.tryNext(context)
+                        now = System.currentTimeMillis()
                         tryUntil = Screening.tryUntil(context) ?: 0
                     },
                 )

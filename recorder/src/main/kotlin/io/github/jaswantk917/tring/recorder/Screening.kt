@@ -155,9 +155,21 @@ object Screening {
 
     fun added(service: ScreenService, call: Call) {
         val from = call.details.handle?.schemeSpecificPart.orEmpty()
-        val (number, at) = expected ?: return waitForAnswer(service, call)
-        if (last10(from) != number || SystemClock.elapsedRealtime() - at > EXPECT_MS) return waitForAnswer(service, call)
-        expected = null
+        val offered = expected?.takeIf { (num, at) -> last10(from) == num && SystemClock.elapsedRealtime() - at <= EXPECT_MS }
+        @Suppress("DEPRECATION")
+        val fallbackTry = offered == null &&
+            call.state == Call.STATE_RINGING &&
+            call.details.callDirection == Call.Details.DIRECTION_INCOMING &&
+            tryUntil(service) != null &&
+            canRun(service) &&
+            active == null
+        if (offered == null && !fallbackTry) return waitForAnswer(service, call)
+        if (offered != null) {
+            expected = null
+        } else {
+            cancelTry(service)
+            Processor.get(service).yieldToCall()
+        }
         @Suppress("DEPRECATION")
         if (call.state != Call.STATE_RINGING || active != null) return
         val contact = call.details.contactDisplayName?.takeIf { it.isNotBlank() }

@@ -1,0 +1,2 @@
+• Fixed crash when switching theme mode, colour palette, or tapping settings rows (added missing VIBRATE permission and guarded haptic vibration + clamped swatch morph progress)
+• Fixed Test screening by fixing the tap crash, refreshing the countdown clock immediately, and adding a direct fallback when the call-screening handoff doesn't fire

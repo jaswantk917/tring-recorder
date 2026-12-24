@@ -15,6 +15,7 @@
     <!-- call screening: sits beside Tring on a call; Android only grants this through adb, here through Shizuku -->
     <uses-permission android:name="android.permission.MANAGE_ONGOING_CALLS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- to tell Tring (or its debug build) whether a recording started -->
     <queries>
