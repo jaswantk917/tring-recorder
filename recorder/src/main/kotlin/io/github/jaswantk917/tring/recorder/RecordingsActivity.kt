@@ -1236,8 +1236,10 @@ private fun rememberPlayback(recording: Recording): Playback {
 
 @Composable
 private fun Player(playback: Playback, turns: List<Turn>?) {
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
+    val scrubSeen by UiPrefs.timelineScrubSeen.collectAsState()
     val playing = playback.playing
     val ready = playback.prepared
     val position = playback.position
@@ -1270,6 +1272,8 @@ private fun Player(playback: Playback, turns: List<Turn>?) {
                     VoiceTimeline(
                         turns, length, position, enabled = ready,
                         onSeek = { to -> playback.seekTo(to) },
+                        showScrubHint = !scrubSeen,
+                        onUserScrub = { UiPrefs.markTimelineScrubSeen(context) },
                     )
                     Row {
                         Text(durationLabel(position.toLong()), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)

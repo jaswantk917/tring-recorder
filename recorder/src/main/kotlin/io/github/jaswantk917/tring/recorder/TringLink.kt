@@ -49,10 +49,11 @@ object TringLink {
     }
 }
 
-/** Tracks whether Tring++'s first-run setup guide has been completed or skipped. */
+/** Tracks whether Tring++'s setup guide has been seen at least once by the user. */
 object OnboardingPrefs {
     private const val FILE = "onboarding"
-    private const val KEY_DONE = "done"
+    // Fresh key so longtime users silently auto-skipped in older builds still see onboarding once.
+    private const val KEY_DONE = "seen_v2"
 
     fun isDone(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_DONE, false)
@@ -65,13 +66,7 @@ object OnboardingPrefs {
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_DONE, false).apply()
     }
 
-    /** Existing users who already enabled Mic + Accessibility auto-skip the first-run guide on upgrade. */
-    fun shouldShow(context: Context, recordingReady: Boolean): Boolean {
-        if (isDone(context)) return false
-        if (recordingReady) {
-            markDone(context)
-            return false
-        }
-        return true
-    }
+    /** Show onboarding at least once to every user (existing upgraders included), until completed or skipped. */
+    fun shouldShow(context: Context, @Suppress("UNUSED_PARAMETER") recordingReady: Boolean = false): Boolean =
+        !isDone(context)
 }

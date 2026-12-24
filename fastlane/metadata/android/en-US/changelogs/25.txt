@@ -1,2 +1,4 @@
 • Redesigned Settings to match Samay and Tring's suite-standard Material 3 Expressive style with segmented cards, concise rows, and hidden already-granted permission prompts
 • Added Auto / Light / Dark theme mode, morphing colour palette swatches, and an Edge blur toggle to the Look card
+• Added a zero-text, self-erasing kinetic scrub hint on the call recording waveform
+• Ensured the setup onboarding guide is shown at least once to everyone, including longtime upgraders, without interrupting direct recording links

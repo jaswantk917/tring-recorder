@@ -138,32 +138,77 @@ internal fun Avatar(who: String, size: Dp, contactId: Long? = null, modifier: Mo
     }
 }
 
-/** The call as a row of bars you can tap or drag through. */
+/** The call as a row of bars you can tap or drag through, with a one-time zero-text kinetic scrub wave. */
 @Composable
-internal fun VoiceTimeline(turns: List<Turn>?, lengthMs: Int, positionMs: Int, enabled: Boolean, onSeek: (Int) -> Unit, modifier: Modifier = Modifier) {
+internal fun VoiceTimeline(
+    turns: List<Turn>?,
+    lengthMs: Int,
+    positionMs: Int,
+    enabled: Boolean,
+    onSeek: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    showScrubHint: Boolean = false,
+    onUserScrub: () -> Unit = {},
+) {
     val bars = remember(turns, lengthMs) { Timeline.bars(turns, lengthMs, BARS) }
     val played = MaterialTheme.colorScheme.primary
+    val hintInk = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
     val waiting = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
     val done = if (lengthMs > 0) (positionMs.toFloat() / lengthMs).coerceIn(0f, 1f) else 0f
+
+    // One-time visual-only specular sweep across the waveform, teaching horizontal scrubbing with zero text.
+    val currentPos = androidx.compose.runtime.rememberUpdatedState(positionMs)
+    val hintSweep = remember { androidx.compose.animation.core.Animatable(0f) }
+    val hintedThisSession = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val snapBack = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    androidx.compose.runtime.LaunchedEffect(showScrubHint, enabled) {
+        if (showScrubHint && enabled && !hintedThisSession.value && currentPos.value == 0) {
+            hintedThisSession.value = true
+            kotlinx.coroutines.delay(550L)
+            if (currentPos.value == 0) {
+                hintSweep.animateTo(
+                    0.32f,
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.72f,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                    ),
+                )
+                hintSweep.animateTo(0f, snapBack)
+            }
+        }
+    }
+
     Canvas(
         modifier.fillMaxWidth().height(56.dp)
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(done, 0f..1f)
-                if (enabled) setProgress { to -> onSeek((to * lengthMs).toInt()); true }
+                if (enabled) setProgress { to -> onUserScrub(); onSeek((to * lengthMs).toInt()); true }
             }
             .pointerInput(enabled, lengthMs) {
-                if (enabled) detectTapGestures { onSeek((it.x / size.width).coerceIn(0f, 1f).times(lengthMs).toInt()) }
+                if (enabled) detectTapGestures {
+                    onUserScrub()
+                    onSeek((it.x / size.width).coerceIn(0f, 1f).times(lengthMs).toInt())
+                }
             }
             .pointerInput(enabled, lengthMs) {
-                if (enabled) detectHorizontalDragGestures { change, _ -> onSeek((change.position.x / size.width).coerceIn(0f, 1f).times(lengthMs).toInt()) }
+                if (enabled) detectHorizontalDragGestures(
+                    onDragStart = { onUserScrub() },
+                ) { change, _ -> onSeek((change.position.x / size.width).coerceIn(0f, 1f).times(lengthMs).toInt()) }
             },
     ) {
         val step = size.width / BARS
         val width = step * 0.56f
+        val peek = if (showScrubHint && done == 0f) hintSweep.value else 0f
         bars.forEachIndexed { i, bar ->
+            val frac = (i + 0.5f) / BARS
             val height = size.height * bar
+            val color = when {
+                frac <= done -> played
+                peek > 0.005f && frac <= peek -> hintInk
+                else -> waiting
+            }
             drawRoundRect(
-                color = if ((i + 0.5f) / BARS <= done) played else waiting,
+                color = color,
                 topLeft = Offset(i * step + (step - width) / 2, (size.height - height) / 2),
                 size = Size(width, height),
                 cornerRadius = CornerRadius(width / 2),
