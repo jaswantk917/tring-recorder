@@ -55,7 +55,8 @@ class RecordingsProvider : ContentProvider() {
             "assist_stop" -> return Bundle().also { CallAssist.stop(context) }
             "assist_tone" -> {
                 val digit = arg?.firstOrNull()
-                if (digit != null) CallAssist.onDigitPressed(context, digit)
+                val action = extras?.getString("action")?.let(IvrParser.Action::fromWire)
+                if (digit != null) CallAssist.onDigitPressed(context, digit, action)
                 return Bundle()
             }
             "assist_save" -> {

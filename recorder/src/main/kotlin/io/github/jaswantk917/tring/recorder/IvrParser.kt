@@ -10,7 +10,25 @@ import java.io.File
  * tappable DTMF options as each option is spoken — works even on unpunctuated on-device STT streams.
  */
 object IvrParser {
-    data class Option(val digit: Char, val label: String, val cached: Boolean = false)
+    enum class Action(val wire: String) {
+        Sub("sub"),
+        Back("back"),
+        Main("main"),
+        Repeat("repeat"),
+        Agent("agent"),
+        ;
+
+        companion object {
+            fun fromWire(raw: String?): Action = entries.firstOrNull { it.wire == raw } ?: Sub
+        }
+    }
+
+    data class Option(
+        val digit: Char,
+        val label: String,
+        val cached: Boolean = false,
+        val action: Action = Action.Sub,
+    )
 
     private val WORD_TO_DIGIT = mapOf(
         "0" to '0', "zero" to '0', "oh" to '0', "shunya" to '0', "शून्य" to '0', "शून्या" to '0', "जीरो" to '0', "ज़िरो" to '0', "ज़ीरो" to '0', "जिरो" to '0', "०" to '0',
@@ -218,7 +236,9 @@ object IvrParser {
             }
         }
 
-        return found.entries.sortedBy { it.value.first }.map { Option(it.key, it.value.second) }
+        return found.entries
+            .sortedBy { it.value.first }
+            .map { Option(it.key, it.value.second, action = classifyAction(it.value.second)) }
     }
 
     /** takes the relevant clause after the last sentence break or earlier Hindi/English press-digit phrase */
@@ -234,15 +254,108 @@ object IvrParser {
         base.forEach { byDigit[it.digit] = it }
         polished.forEach { opt ->
             val clean = tidyLabel(opt.label)
-            if (clean.length >= 2) byDigit[opt.digit] = Option(opt.digit, clean, cached = opt.cached)
+            if (clean.length >= 2) {
+                val action = if (opt.action != Action.Sub) opt.action else classifyAction(clean)
+                byDigit[opt.digit] = Option(opt.digit, clean, cached = opt.cached, action = action)
+            }
         }
         return byDigit.values.toList()
+    }
+
+    /** infers menu navigation semantics from an option label (EN / HI / Hinglish) */
+    fun classifyAction(label: String): Action {
+        val s = label.trim()
+        val lower = s.lowercase()
+        return when {
+            "talk to agent" in lower || "customer care" in lower || "representative" in lower ||
+                "advisor" in lower || "executive" in lower || "agent" in lower || "operator" in lower ||
+                "specialist" in lower || "human" in lower ||
+                "कस्टमर केयर" in s || "प्रतिनिधि" in s || "अधिकारी" in s -> Action.Agent
+            "previous menu" in lower || "go back" in lower || "last menu" in lower || lower == "back" ||
+                "पिछले मेन्यू" in s || "पिछले मेनू" in s || "वापस" in s -> Action.Back
+            "main menu" in lower || "start over" in lower || "home menu" in lower ||
+                "मेन मेन्यू" in s || "मेन मेनू" in s || "मुख्य मेन्यू" in s || "मुख्य मेनू" in s -> Action.Main
+            "repeat" in lower || "hear again" in lower || "again" in lower || "replay" in lower ||
+                "दोबारा" in s || "दोहराने" in s || "दोहरानी" in s || "dobara" in lower -> Action.Repeat
+            else -> Action.Sub
+        }
+    }
+
+    private val INPUT_PROMPT_REGEX = Regex(
+        """(?:please\s+)?(?:enter|key\s+in|type|input|dial)\s+(?:your\s+)?(?:\d{1,2}\s*[- ]?digit\s+)?(?:card|debit|credit|account|mobile|phone|telephone|customer\s*id|cust\s*id|crn|pin|tpin|mpin|otp|cvv|date\s+of\s+birth|dob|pnr|policy|booking|reference|aadhaar|aadhar|pan|consumer|ca\s+number|registered\s+number)|""" +
+            """(?:कार्ड\s+नंबर|खाता\s+(?:संख्या|नंबर)|अकाउंट\s+नंबर|मोबाइल\s+नंबर|पिन|टीपिन|ओटीपी|जन्म\s+तिथि|ग्राहक\s+आईडी|कस्टमर\s+आईडी|आधार\s+नंबर|पीएनआर|अंकों\s+का\s+(?:पिन|नंबर|कोड|कार्ड|खाता))\s*(?:दर्ज|डाल|एंटर|डायल)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * True when the recent IVR speech asks the caller to type sensitive multi-digit input
+     * (account/card number, PIN, OTP, DOB, PNR) so dialpad taps pause submenu path descent.
+     */
+    fun isNumericInputPrompt(transcript: String): Boolean {
+        val tail = transcript.trim().takeLast(200)
+        if (tail.length < 8) return false
+        val promptMatch = INPUT_PROMPT_REGEX.findAll(tail).lastOrNull() ?: return false
+        // If a menu option ("press 1 for ...") arrived AFTER the prompt, we're back in a menu
+        val after = tail.substring(promptMatch.range.last + 1)
+        if (after.length >= 10 && parse(after).isNotEmpty()) return false
+        return true
+    }
+
+    private val GREETING_EN = Regex(
+        """(?:welcome\s+to|thank\s+you\s+for\s+calling|thanks\s+for\s+calling|you\s+have\s+reached)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9&' .-]{2,42}?)(?=\s*(?:phone\s*banking|customer\s*(?:care|service|support)|helpline|call\s*cent(?:re|er)|ivr|services?|for\s+english|press\s+|[.,।;!?]|$))""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val GREETING_HI_LATIN = Regex(
+        """([A-Za-z][A-Za-z0-9&' .-]{2,36}?)\s+(?:mein|me)\s+(?:aapka|apka)\s+swagat""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Best-effort brand hint from an opening IVR greeting ("Welcome to HDFC Bank phone banking"). */
+    fun extractBrandHint(transcript: String): String? {
+        val head = transcript.trim().take(240)
+        if (head.length < 8) return null
+        val raw = GREETING_EN.find(head)?.groupValues?.getOrNull(1)
+            ?: GREETING_HI_LATIN.find(head)?.groupValues?.getOrNull(1)
+            ?: return null
+        val cleaned = raw.trim()
+            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("""\s*(?:phone\s*banking|customer\s*care|customer\s*service|helpline|support|ivr|india|limited|ltd)$""", RegexOption.IGNORE_CASE), "")
+            .trim(' ', '-', ',', '.')
+        if (cleaned.length !in 2..36) return null
+        if (cleaned.any { it.isDigit() }) return null
+        val lower = cleaned.lowercase()
+        if (lower in setOf("our", "the", "phone banking", "customer care", "helpline", "support", "calling", "english", "hindi")) return null
+        return cleaned
+    }
+
+    /** Strips any 4+ consecutive digits (account/card/OTP/phone PII) from a label. */
+    fun sanitizeLabel(label: String): String =
+        label.replace(Regex("""[0-9०-९]{4,}"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', ',', ';', ':')
+
+    /**
+     * Canonical helpline-preserving number normalizer:
+     * - Preserves full toll-free numbers (`18002026161`, `18001080`, `18602662666`)
+     * - Preserves 3–6 digit public shortcodes (`139`, `198`, `1947`, `1930`, `1906`)
+     * - Strips India `+91` prefix and leading `0` on STD landlines / `01800`
+     */
+    fun normalizeNumber(raw: String): String? {
+        var digits = raw.filter { it.isDigit() }
+        if (digits.isEmpty()) return null
+        if (digits.startsWith("911800") || digits.startsWith("911860") || (digits.length > 10 && digits.startsWith("91"))) {
+            digits = digits.drop(2)
+        }
+        if (digits.startsWith("01800") || digits.startsWith("01860")) digits = digits.drop(1)
+        if (digits.length == 11 && digits.startsWith("0")) digits = digits.drop(1)
+        return digits.takeIf { it.length in 3..12 }
     }
 
     internal fun toDigit(raw: String): Char? = WORD_TO_DIGIT[raw.trim().lowercase()]
 
     internal fun tidyLabel(raw: String, fromEnd: Boolean = false): String {
-        var s = raw.trim().replace(Regex("\\s+"), " ")
+        var s = sanitizeLabel(raw.trim().replace(Regex("\\s+"), " "))
         val lastClause = s.substringAfterLast(" press ").let { if (it.length < s.length) it.substringAfter(" ", it) else s }
         s = lastClause.trim()
         // For reverse triggers ("... <label> के लिए 2 दबाएं"), only inspect the tail right before the trigger
@@ -276,13 +389,13 @@ object IvrParser {
         }
         val tokens = s.split(' ').filter { it.isNotEmpty() }
         val words = if (fromEnd) tokens.takeLast(5) else tokens.take(5)
-        val joined = words.joinToString(" ").trim(',', ';', ':', '-')
+        val joined = sanitizeLabel(words.joinToString(" ").trim(',', ';', ':', '-'))
         return joined.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 }
 
 /**
- * Remembers discovered IVR menus per business number and DTMF path (e.g. "1800123456" at path "" or "2"),
+ * Remembers discovered IVR menus per business number and DTMF path (e.g. "18002026161" at path "" or "2"),
  * so repeat calls show likely options immediately before the 45-second disclaimer finishes.
  */
 class IvrCache(private val file: File) {
@@ -290,22 +403,34 @@ class IvrCache(private val file: File) {
 
     @Synchronized
     fun lookup(number: String, path: String): List<IvrParser.Option> {
-        val key = keyOf(number) ?: return emptyList()
         val root = readJson()
-        val paths = root.optJSONObject(key)?.optJSONObject("paths") ?: return emptyList()
+        val entry = findEntry(root, number) ?: return emptyList()
+        val paths = entry.optJSONObject("paths") ?: return emptyList()
         val arr = paths.optJSONArray(path) ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val d = obj.optString("d").firstOrNull() ?: continue
-                val l = obj.optString("l").takeIf { it.isNotBlank() } ?: continue
-                add(IvrParser.Option(d, l, cached = true))
-            }
-        }
+        return parseOptionsArray(arr, cached = true)
     }
 
     @Synchronized
-    fun save(number: String, path: String, options: List<IvrParser.Option>) {
+    fun snapshot(number: String): Map<String, List<IvrParser.Option>> {
+        val root = readJson()
+        val entry = findEntry(root, number) ?: return emptyMap()
+        val paths = entry.optJSONObject("paths") ?: return emptyMap()
+        val out = LinkedHashMap<String, List<IvrParser.Option>>()
+        paths.keys().forEach { p ->
+            val opts = parseOptionsArray(paths.optJSONArray(p), cached = false)
+            if (opts.isNotEmpty()) out[p] = opts
+        }
+        return out
+    }
+
+    @Synchronized
+    fun brandOf(number: String): String? {
+        val root = readJson()
+        return findEntry(root, number)?.optString("brand")?.takeIf { it.isNotBlank() }
+    }
+
+    @Synchronized
+    fun save(number: String, path: String, options: List<IvrParser.Option>, brand: String? = null) {
         val key = keyOf(number) ?: return
         val live = options.filter { !it.cached }
         if (live.isEmpty()) return
@@ -313,9 +438,21 @@ class IvrCache(private val file: File) {
         val entry = root.optJSONObject(key) ?: JSONObject()
         val paths = entry.optJSONObject("paths") ?: JSONObject()
         val arr = JSONArray()
-        live.forEach { opt -> arr.put(JSONObject().put("d", opt.digit.toString()).put("l", opt.label)) }
+        live.forEach { opt ->
+            val clean = IvrParser.sanitizeLabel(opt.label)
+            if (clean.length >= 2) {
+                arr.put(
+                    JSONObject()
+                        .put("d", opt.digit.toString())
+                        .put("l", clean)
+                        .put("a", opt.action.wire),
+                )
+            }
+        }
+        if (arr.length() == 0) return
         paths.put(path, arr)
         entry.put("at", System.currentTimeMillis()).put("paths", paths)
+        if (!brand.isNullOrBlank()) entry.put("brand", brand)
         root.put(key, entry)
         prune(root)
         runCatching {
@@ -333,7 +470,34 @@ class IvrCache(private val file: File) {
         runCatching { file.delete() }
     }
 
-    private fun keyOf(number: String): String? = number.filter { it.isDigit() }.takeLast(10).takeIf { it.length >= 4 }
+    private fun parseOptionsArray(arr: JSONArray?, cached: Boolean): List<IvrParser.Option> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val d = obj.optString("d").firstOrNull() ?: continue
+                val l = obj.optString("l").takeIf { it.isNotBlank() } ?: continue
+                val action = if (obj.has("a")) {
+                    IvrParser.Action.fromWire(obj.optString("a"))
+                } else {
+                    IvrParser.classifyAction(l)
+                }
+                add(IvrParser.Option(d, l, cached = cached, action = action))
+            }
+        }
+    }
+
+    private fun findEntry(root: JSONObject, number: String): JSONObject? {
+        val key = keyOf(number)
+        if (key != null) {
+            root.optJSONObject(key)?.let { return it }
+        }
+        // Backward compatibility with legacy takeLast(10) keys saved by older builds
+        val legacy = number.filter { it.isDigit() }.takeLast(10).takeIf { it.length >= 4 }
+        return legacy?.let { root.optJSONObject(it) }
+    }
+
+    private fun keyOf(number: String): String? = IvrParser.normalizeNumber(number)
 
     private fun readJson(): JSONObject =
         if (!file.exists()) JSONObject() else runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
