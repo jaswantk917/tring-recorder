@@ -15,10 +15,12 @@ import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ColorScheme
@@ -209,6 +212,181 @@ internal fun SettingsSwitchRow(
             }
             Spacer(Modifier.width(12.dp))
             Switch(checked = checked, onCheckedChange = flip)
+        }
+    }
+}
+
+/**
+ * Single-choice setting that stays collapsed into a crisp tinted value pill at rest and expands
+ * its connected [ChoiceGroup] inline inside the same card when tapped.
+ */
+@Composable
+internal fun <T> SettingsChoiceRow(
+    icon: ImageVector,
+    title: String,
+    selected: T,
+    options: List<T>,
+    valueLabel: (T) -> String,
+    optionLabel: (T) -> String = valueLabel,
+    expanded: Boolean,
+    position: CardPosition,
+    onToggleExpand: () -> Unit,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    subtitle: String? = null,
+    proportionalWeights: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    badgeActive: Boolean = expanded,
+) {
+    val haptics = rememberSettingsHaptics()
+    val press = remember { MutableInteractionSource() }
+    val showExpanded = enabled && expanded
+    val pillFill by animateColorAsState(
+        if (showExpanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "choicePillFill",
+    )
+    val pillInk by animateColorAsState(
+        if (showExpanded) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "choicePillInk",
+    )
+    val chevronRot by animateFloatAsState(
+        if (showExpanded) 180f else 0f,
+        MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "choiceChevron",
+    )
+
+    Surface(
+        color = containerColor,
+        shape = cardShape(position),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (enabled) Modifier.rowPressScale(press) else Modifier),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        enabled = enabled,
+                        interactionSource = press,
+                        indication = LocalIndication.current,
+                        onClick = {
+                            haptics.play(SettingsHaptic.Tap)
+                            onToggleExpand()
+                        },
+                    )
+                    .padding(horizontal = ROW_PAD_H, vertical = 12.dp)
+                    .alpha(if (enabled) 1f else 0.55f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconBadge(icon = icon, active = enabled && (showExpanded || badgeActive))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = valueLabel(selected),
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        color = pillInk,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = pillInk,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = chevronRot },
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showExpanded,
+                enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
+                exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
+            ) {
+                ChoiceGroup(
+                    options = options,
+                    selected = selected,
+                    label = optionLabel,
+                    onSelect = onSelect,
+                    proportionalWeights = proportionalWeights,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Connected M3 Expressive toggle strip used inside expanded [SettingsChoiceRow] cards and cleanup dialogs. */
+@Composable
+internal fun <T> ChoiceGroup(
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    proportionalWeights: Boolean = false,
+) {
+    val haptics = rememberSettingsHaptics()
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+    ) {
+        options.forEachIndexed { i, option ->
+            val text = label(option)
+            val weight = if (proportionalWeights) (text.length + 3).toFloat() else 1f
+            ToggleButton(
+                checked = option == selected,
+                onCheckedChange = {
+                    if (option != selected) {
+                        haptics.play(SettingsHaptic.Segment)
+                        onSelect(option)
+                    }
+                },
+                shapes = when (i) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+                contentPadding = PaddingValues(horizontal = 4.dp),
+                modifier = Modifier.weight(weight),
+            ) {
+                Text(
+                    text,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                )
+            }
         }
     }
 }

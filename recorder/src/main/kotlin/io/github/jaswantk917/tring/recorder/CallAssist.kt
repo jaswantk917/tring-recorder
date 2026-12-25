@@ -35,8 +35,17 @@ import kotlin.concurrent.thread
  * + local IvrCache). Publishes live snapshots to Tring over a targeted broadcast.
  */
 object CallAssist {
+    /** IVR menu organizer is temporarily disabled; Hold for Me remains active. */
+    const val IVR_ENABLED = false
+
     enum class Mode(val wire: String) { Off("off"), Ivr("ivr"), Hold("hold") }
     enum class HoldStage(val wire: String) { Listening("listening"), Music("music"), Prompt("prompt"), HumanReady("human") }
+
+    internal fun isModeAllowed(mode: Mode): Boolean = when (mode) {
+        Mode.Off -> false
+        Mode.Ivr -> IVR_ENABLED
+        Mode.Hold -> true
+    }
 
     private class Session(
         val context: Context,
@@ -87,7 +96,7 @@ object CallAssist {
 
     @Synchronized
     fun start(context: Context, modeWire: String, number: String): Boolean {
-        val mode = Mode.entries.firstOrNull { it.wire == modeWire }?.takeIf { it != Mode.Off } ?: return false
+        val mode = Mode.entries.firstOrNull { it.wire == modeWire }?.takeIf(::isModeAllowed) ?: return false
         val app = context.applicationContext
         stop(app)
         if (!ready(app)) {
@@ -168,6 +177,7 @@ object CallAssist {
 
     @Synchronized
     fun onDigitPressed(context: Context, digit: Char) {
+        if (!IVR_ENABLED) return
         val active = session ?: return
         if (active.mode != Mode.Ivr) return
         val app = context.applicationContext
@@ -188,6 +198,7 @@ object CallAssist {
     /** called by foreground Tring once Gemini Nano polishes IVR options, so they're cached for next time */
     @Synchronized
     fun savePolished(context: Context, number: String, path: String, optionsJson: String) {
+        if (!IVR_ENABLED) return
         val parsed = runCatching {
             val arr = JSONArray(optionsJson)
             buildList {

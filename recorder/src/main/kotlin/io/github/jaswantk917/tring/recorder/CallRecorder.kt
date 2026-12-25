@@ -63,10 +63,12 @@ class CallRecorder : AccessibilityService() {
 
     override fun onServiceConnected() {
         Updates.schedule(this)
+        Cleanup.schedule(this)
         val connected = System.currentTimeMillis()
         // whatever an earlier run left half done: recordings published or dropped, raw sound deleted
         thread(name = "recover") {
             runCatching { Recordings.recoverPending(this, before = connected) }.onFailure { Log.w(TAG, "couldn't recover recordings", it) }
+            runCatching { Cleanup.runAuto(this, now = connected) }.onFailure { Log.w(TAG, "couldn't run auto-cleanup", it) }
             (getExternalFilesDir(null) ?: cacheDir).listFiles { file -> file.name.startsWith("call-") && file.lastModified() < connected }
                 ?.forEach { it.delete() }
         }
@@ -162,6 +164,7 @@ class CallRecorder : AccessibilityService() {
      * missing. Silent; "Call recorded" takes its place, and it times out if the app is killed first.
      */
     private fun notifySaving(call: Take, step: Capture.Step?) {
+        if (!Auto.notifySaved(this)) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Saved recordings", NotificationManager.IMPORTANCE_LOW))
@@ -182,6 +185,7 @@ class CallRecorder : AccessibilityService() {
     }
 
     private fun notifySaved(uri: Uri) {
+        if (!Auto.notifySaved(this)) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Saved recordings", NotificationManager.IMPORTANCE_LOW))
@@ -212,6 +216,7 @@ class CallRecorder : AccessibilityService() {
 
     /** the "Call recorded" note becomes what the call was about, in its own channel so these can be turned down on their own */
     private fun notifySummary(uri: Uri, recording: Recording, summary: String) {
+        if (!Auto.notifySaved(this)) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(SUMMARIES, "Call summaries", NotificationManager.IMPORTANCE_LOW))

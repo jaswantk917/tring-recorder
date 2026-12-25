@@ -141,7 +141,7 @@ internal fun RecorderOnboarding(
 ) {
     val context = LocalContext.current
     val shell by Shell.status.collectAsState()
-    val liveState = remember(resumed, shell) {
+    val state = stateOverride ?: remember(resumed, shell) {
         fun has(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
         RecorderOnboardingState(
             tringInstalled = TringLink.isInstalled(context),
@@ -153,7 +153,6 @@ internal fun RecorderOnboarding(
             shizukuStatus = shell,
         )
     }
-    val state = stateOverride ?: liveState
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val haptics = LocalHapticFeedback.current
@@ -457,7 +456,12 @@ private fun WelcomeStep() {
             val items = listOf(
                 Triple(Icons.Rounded.Mic, "Call recording & transcripts", "Records calls locally with offline Hindi/English transcription and AI summaries."),
                 Triple(Icons.Rounded.RecordVoiceOver, "Live call screening", "Answers unknown callers quietly so you can read why they're calling before picking up."),
-                Triple(Icons.Rounded.AutoAwesome, "IVR menu & Hold for me", "Turns automated phone menus into tappable buttons and alerts you when a person joins."),
+                Triple(
+                    Icons.Rounded.AutoAwesome,
+                    if (CallAssist.IVR_ENABLED) "IVR menu & Hold for me" else "Hold for Me",
+                    if (CallAssist.IVR_ENABLED) "Turns automated phone menus into tappable buttons and alerts you when a person joins."
+                    else "Waits on hold for you and alerts you the moment a real person joins.",
+                ),
             )
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items.forEachIndexed { idx, (icon, title, detail) ->
@@ -536,7 +540,11 @@ private fun InstallTringStep(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (installed) {
-                    "Tring is already on this phone. Record buttons, IVR menus, Hold for Me, and call screening connect automatically inside Tring's call screen."
+                    if (CallAssist.IVR_ENABLED) {
+                        "Tring is already on this phone. Record buttons, IVR menus, Hold for Me, and call screening connect automatically inside Tring's call screen."
+                    } else {
+                        "Tring is already on this phone. Record buttons, Hold for Me, and call screening connect automatically inside Tring's call screen."
+                    }
                 } else {
                     "Tring++ is the companion add-on for Tring (Phone & SMS). Install Tring first — Tring++ unlocks call recording, live screening, and call assist that Play Store doesn't allow in the main app."
                 },
@@ -575,8 +583,9 @@ private fun InstallTringStep(
                     )
                     CompanionBenefitRow(
                         icon = Icons.Rounded.AutoAwesome,
-                        title = "Live IVR menus & Hold for Me",
-                        detail = "Phone menu buttons and Hold for Me alerts live on Tring's call screen.",
+                        title = if (CallAssist.IVR_ENABLED) "Live IVR menus & Hold for Me" else "Hold for Me & live screening",
+                        detail = if (CallAssist.IVR_ENABLED) "Phone menu buttons and Hold for Me alerts live on Tring's call screen."
+                        else "Hold for Me alerts and live call screening connect right into Tring's call screen.",
                         shape = onboardGroupShape(1, 2),
                     )
                 }
@@ -775,7 +784,11 @@ private fun ShizukuStep(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Connect Shizuku once to unlock live unknown-caller screening, clickable IVR phone menus, and Hold for Me. Call recording already works without it.",
+            if (CallAssist.IVR_ENABLED) {
+                "Connect Shizuku once to unlock live unknown-caller screening, clickable IVR phone menus, and Hold for Me. Call recording already works without it."
+            } else {
+                "Connect Shizuku once to unlock live unknown-caller screening and Hold for Me. Call recording already works without it."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -801,7 +814,7 @@ private fun ShizukuStep(
                 icon = Icons.Rounded.AutoAwesome,
                 title = "Allow Tring++ in Shizuku",
                 detail = when (shell) {
-                    Shell.Status.Ready -> "Connected! Screening, IVR menu & Hold for Me are ready."
+                    Shell.Status.Ready -> if (CallAssist.IVR_ENABLED) "Connected! Screening, IVR menu & Hold for Me are ready." else "Connected! Screening & Hold for Me are ready."
                     Shell.Status.NoCallAudio -> "Connected, though this device restricts call audio sharing."
                     Shell.Status.Starting -> "Connecting to Shizuku…"
                     else -> "One tap once Shizuku is running."

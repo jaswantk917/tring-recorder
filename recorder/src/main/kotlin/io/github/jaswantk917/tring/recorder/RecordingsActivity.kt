@@ -198,6 +198,7 @@ class RecordingsActivity : ComponentActivity() {
         setupDone = initialReady
         showOnboarding = open == null && OnboardingPrefs.shouldShow(this, initialReady)
         Updates.schedule(this)
+        Cleanup.schedule(this)
         lifecycleScope.launch {
             runCatching { Updates.check(this@RecordingsActivity) }
             update = Updates.available(this@RecordingsActivity)
@@ -278,7 +279,10 @@ class RecordingsActivity : ComponentActivity() {
     private fun refresh() {
         setupDone = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED && recorderOn(this)
         lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { Recordings.list(this@RecordingsActivity) }
+            val found = withContext(Dispatchers.IO) {
+                Cleanup.runAuto(this@RecordingsActivity)
+                Recordings.list(this@RecordingsActivity)
+            }
             recordings = found
             processor.catchUp(found)
         }
@@ -299,6 +303,7 @@ class RecordingsActivity : ComponentActivity() {
 
     private fun delete(recording: Recording) {
         notes.forget(recording.id)
+        Callers.forget(this, recording.id)
         try {
             contentResolver.delete(recording.uri, null, null)
             refresh()
@@ -318,17 +323,24 @@ class RecordingsActivity : ComponentActivity() {
 }
 
 @Composable
-fun RecorderTheme(content: @Composable () -> Unit) {
+fun RecorderTheme(
+    paletteOverride: RecorderPalette? = null,
+    darkModeOverride: DarkMode? = null,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
-    remember(context) { UiPrefs.ensureLoaded(context) }
-    val darkMode by UiPrefs.darkMode.collectAsState()
-    val palette by UiPrefs.palette.collectAsState()
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
+    if (!inspecting) remember(context) { UiPrefs.ensureLoaded(context) }
+    val prefDarkMode by UiPrefs.darkMode.collectAsState()
+    val prefPalette by UiPrefs.palette.collectAsState()
     val amoled by UiPrefs.amoled.collectAsState()
     val blur by UiPrefs.blur.collectAsState()
 
+    val darkMode = darkModeOverride ?: prefDarkMode
+    val palette = paletteOverride ?: prefPalette
     val dark = darkMode.isDark()
     val base = palette.colorScheme(context, dark)
-    val trueBlack = dark && amoled
+    val trueBlack = dark && amoled && !inspecting
     val scheme = if (trueBlack) with(SuitePalettes) { base.toAmoled() } else base
 
     val view = androidx.compose.ui.platform.LocalView.current
@@ -413,8 +425,9 @@ private fun RecordingList(
     val work by processor.work.collectAsState()
     val tick by processor.saved.collectAsState()
     val context = LocalContext.current
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
     val shell by Shell.status.collectAsState()
-    val screening = remember(shell, recordings) { Screening.isOn(context) && Screening.canRun(context) }
+    val screening = remember(shell, recordings, inspecting) { !inspecting && Screening.isOn(context) && Screening.canRun(context) }
     val density = LocalDensity.current
     var headerHeight by remember { mutableStateOf(120.dp) }
     var titleHeight by remember { mutableFloatStateOf(0f) }
@@ -422,25 +435,32 @@ private fun RecordingList(
     val query = searchState.text.toString()
     var filter by rememberSaveable { mutableStateOf(CallFilter.All) }
 
+    fun loadMeta(list: List<Recording>): Map<Long, CallMeta> = buildMap(list.size) {
+        for (rec in list) {
+            val summary = notes.summary(rec.id)?.takeIf { it.isNotEmpty() }
+            val lines = notes.transcript(rec.id)
+            val gist = summary?.lineSequence()?.firstOrNull()?.removePrefix("• ")
+                ?: lines?.let(Excerpt::of)?.text
+            val transcriptText = lines?.takeIf { it.isNotEmpty() }?.joinToString(" ") { it.text }
+            put(rec.id, CallMeta(isMessage = notes.isMessage(rec.id), summary = summary, gist = gist, transcriptText = transcriptText))
+        }
+    }
+
     // lightweight IO-backed cache of summaries, transcripts, and message flags for both rows and search
-    val metaById by produceState<Map<Long, CallMeta>>(emptyMap(), recordings, tick) {
+    val initialMeta = remember(recordings, tick, inspecting) {
+        if (inspecting) loadMeta(recordings.orEmpty()) else emptyMap()
+    }
+    val metaById by produceState(initialMeta, recordings, tick) {
         val list = recordings.orEmpty()
         if (list.isEmpty()) {
             value = emptyMap()
             return@produceState
         }
-        value = withContext(Dispatchers.IO) {
-            buildMap(list.size) {
-                for (rec in list) {
-                    val summary = notes.summary(rec.id)?.takeIf { it.isNotEmpty() }
-                    val lines = notes.transcript(rec.id)
-                    val gist = summary?.lineSequence()?.firstOrNull()?.removePrefix("• ")
-                        ?: lines?.let(Excerpt::of)?.text
-                    val transcriptText = lines?.takeIf { it.isNotEmpty() }?.joinToString(" ") { it.text }
-                    put(rec.id, CallMeta(isMessage = notes.isMessage(rec.id), summary = summary, gist = gist, transcriptText = transcriptText))
-                }
-            }
+        if (inspecting) {
+            value = loadMeta(list)
+            return@produceState
         }
+        value = withContext(Dispatchers.IO) { loadMeta(list) }
     }
 
     val filtering = query.isNotBlank() || filter != CallFilter.All
@@ -698,13 +718,14 @@ private fun LatelyCard(recordings: List<Recording>, notes: Notes, processor: Pro
     val text = remember(tick) { notes.lately()?.first }
     val summarised = remember(recordings, tick) { processor.summarised(recordings).size }
     val context = LocalContext.current
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
     val haptics = LocalHapticFeedback.current
     // folded away stays folded away, the next time the app opens too
-    val prefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    val prefs = remember(inspecting) { if (inspecting) null else context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
     // three lines until asked for more, so your calls stay on the first screen
-    var open by remember { mutableStateOf(prefs.getBoolean(LATELY_OPEN, false)) }
+    var open by remember { mutableStateOf(if (inspecting) true else prefs?.getBoolean(LATELY_OPEN, false) == true) }
     val turn by animateFloatAsState(if (open) 180f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "fold")
-    if (canSummarize == false) return
+    if (!inspecting && canSummarize == false) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 16.dp).animateContentSize()) {
             val color = MaterialTheme.colorScheme.onSurface
@@ -712,7 +733,7 @@ private fun LatelyCard(recordings: List<Recording>, notes: Notes, processor: Pro
                 Modifier.clip(RoundedCornerShape(16.dp)).clickable {
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     open = !open
-                    prefs.edit().putBoolean(LATELY_OPEN, open).apply()
+                    prefs?.edit()?.putBoolean(LATELY_OPEN, open)?.apply()
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -863,13 +884,15 @@ private fun RecordingDetail(
     val model by IndicModel.state.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
     var shareMenu by remember { mutableStateOf(false) }
-    val supported = Shruti.available
-    val playback = rememberPlayback(recording)
     val context = LocalContext.current
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
+    val supported = inspecting || Shruti.available
+    val playback = rememberPlayback(recording, preview = inspecting)
     val haptics = LocalHapticFeedback.current
-    val fits = remember { IndicModel.runsHere(context) }
+    val fits = remember(inspecting) { !inspecting && IndicModel.runsHere(context) }
 
-    LaunchedEffect(recording.id) {
+    LaunchedEffect(recording.id, inspecting) {
+        if (inspecting) return@LaunchedEffect
         IndicModel.refresh(context)
         when {
             work != null -> Unit
@@ -1051,16 +1074,16 @@ private fun RecordingDetail(
 }
 
 /** a call's player, held by the page: async prepared, audio-focus aware, and paused automatically in the background */
-private class Playback(context: Context, recording: Recording) {
-    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val audioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
+private class Playback(context: Context, recording: Recording, preview: Boolean = false) {
+    private val audioManager = if (preview) null else context.applicationContext.getSystemService(AudioManager::class.java)
+    private val mainHandler = if (preview) null else Handler(Looper.getMainLooper())
+    private val audioAttributes = if (preview) null else AudioAttributes.Builder()
+        .setUsage(AudioManager.STREAM_MUSIC.let { AudioAttributes.USAGE_MEDIA })
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
-    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-        .setAudioAttributes(audioAttributes)
+    private val focusRequest: AudioFocusRequest? = if (preview) null else AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(audioAttributes!!)
         .setAcceptsDelayedFocusGain(false)
         .setOnAudioFocusChangeListener({ change ->
             if (change == AudioManager.AUDIOFOCUS_LOSS ||
@@ -1069,7 +1092,7 @@ private class Playback(context: Context, recording: Recording) {
             ) {
                 pause()
             }
-        }, mainHandler)
+        }, mainHandler!!)
         .build()
 
     @Volatile private var released = false
@@ -1077,13 +1100,13 @@ private class Playback(context: Context, recording: Recording) {
     var player: MediaPlayer? = null
         private set
 
-    var loading by mutableStateOf(true)
+    var loading by mutableStateOf(!preview)
         private set
-    var prepared by mutableStateOf(false)
+    var prepared by mutableStateOf(preview)
         private set
     var playing by mutableStateOf(false)
         private set
-    var position by mutableIntStateOf(0)
+    var position by mutableIntStateOf(if (preview) (recording.durationMs / 4).toInt() else 0)
     var length by mutableIntStateOf(recording.durationMs.toInt().coerceAtLeast(1))
         private set
     var speed by mutableFloatStateOf(1f)
@@ -1091,39 +1114,41 @@ private class Playback(context: Context, recording: Recording) {
     private var appliedSpeed = 1f
 
     init {
-        val mp = runCatching {
-            MediaPlayer().apply {
-                setAudioAttributes(audioAttributes)
-                setOnPreparedListener { readyPlayer ->
-                    if (released) return@setOnPreparedListener
-                    length = readyPlayer.duration.coerceAtLeast(1)
-                    prepared = true
-                    loading = false
-                }
-                setOnCompletionListener {
-                    if (released) return@setOnCompletionListener
-                    playing = false
-                    position = 0
-                    abandonFocus()
-                }
-                setOnErrorListener { _, _, _ ->
-                    if (!released) {
-                        playing = false
-                        prepared = false
+        if (!preview) {
+            val mp = runCatching {
+                MediaPlayer().apply {
+                    setAudioAttributes(audioAttributes!!)
+                    setOnPreparedListener { readyPlayer ->
+                        if (released) return@setOnPreparedListener
+                        length = readyPlayer.duration.coerceAtLeast(1)
+                        prepared = true
                         loading = false
+                    }
+                    setOnCompletionListener {
+                        if (released) return@setOnCompletionListener
+                        playing = false
+                        position = 0
                         abandonFocus()
                     }
-                    true
+                    setOnErrorListener { _, _, _ ->
+                        if (!released) {
+                            playing = false
+                            prepared = false
+                            loading = false
+                            abandonFocus()
+                        }
+                        true
+                    }
+                    setDataSource(context, recording.uri)
+                    prepareAsync()
                 }
-                setDataSource(context, recording.uri)
-                prepareAsync()
+            }.getOrNull()
+            if (mp != null) {
+                player = mp
+            } else {
+                loading = false
+                prepared = false
             }
-        }.getOrNull()
-        if (mp != null) {
-            player = mp
-        } else {
-            loading = false
-            prepared = false
         }
     }
 
@@ -1140,7 +1165,8 @@ private class Playback(context: Context, recording: Recording) {
     fun play() {
         val p = player ?: return
         if (released || !prepared || playing) return
-        val granted = audioManager?.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        val req = focusRequest ?: return
+        val granted = audioManager?.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (!granted) return
         hasFocus = true
         runCatching {
@@ -1210,25 +1236,27 @@ private class Playback(context: Context, recording: Recording) {
     private fun abandonFocus() {
         if (hasFocus) {
             hasFocus = false
-            runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+            focusRequest?.let { req -> runCatching { audioManager?.abandonAudioFocusRequest(req) } }
         }
     }
 }
 
 @Composable
-private fun rememberPlayback(recording: Recording): Playback {
+private fun rememberPlayback(recording: Recording, preview: Boolean = false): Playback {
     val context = LocalContext.current
-    val playback = remember(recording.id) { Playback(context, recording) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        playback.pause()
-    }
-    DisposableEffect(playback) {
-        onDispose { playback.release() }
-    }
-    LaunchedEffect(playback, playback.playing) {
-        while (playback.playing && playback.prepared) {
-            playback.pollPosition()
-            delay(50)
+    val playback = remember(recording.id, preview) { Playback(context, recording, preview) }
+    if (!preview) {
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+            playback.pause()
+        }
+        DisposableEffect(playback) {
+            onDispose { playback.release() }
+        }
+        LaunchedEffect(playback, playback.playing) {
+            while (playback.playing && playback.prepared) {
+                playback.pollPosition()
+                delay(50)
+            }
         }
     }
     return playback

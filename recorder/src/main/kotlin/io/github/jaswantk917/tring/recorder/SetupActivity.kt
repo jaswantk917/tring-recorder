@@ -1,6 +1,7 @@
 package io.github.jaswantk917.tring.recorder
 
 import android.Manifest
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,15 +9,19 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -38,12 +44,14 @@ import androidx.compose.material.icons.automirrored.rounded.PhoneCallback
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -96,11 +104,36 @@ import kotlinx.coroutines.withContext
 /** Everything to configure in Tring++, laid out using the shared suite Settings grammar. */
 class SetupActivity : ComponentActivity() {
     private var resumed by mutableIntStateOf(0)
+    private var pendingSystemDelete: List<Recording> = emptyList()
+    private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val pending = pendingSystemDelete
+        pendingSystemDelete = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && pending.isNotEmpty()) {
+            Cleanup.finishConfirmedDelete(this, pending)
+        }
+        resumed++
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { RecorderTheme { SetupPage(resumed, onBack = ::finish, ask = { requestPermissions(arrayOf(it), 1) }) } }
+        setContent {
+            RecorderTheme {
+                SetupPage(
+                    resumed = resumed,
+                    onBack = ::finish,
+                    ask = { requestPermissions(arrayOf(it), 1) },
+                    onRequestSystemDelete = ::requestSystemDelete,
+                )
+            }
+        }
+    }
+
+    private fun requestSystemDelete(recordings: List<Recording>) {
+        if (recordings.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        pendingSystemDelete = recordings
+        val ask = MediaStore.createDeleteRequest(contentResolver, recordings.map { it.uri })
+        deleteRequest.launch(IntentSenderRequest.Builder(ask.intentSender).build())
     }
 
     override fun onResume() {
@@ -121,8 +154,14 @@ private const val SHIZUKU = "moe.shizuku.privileged.api"
 private const val SHIZUKU_PAGE = "https://shizuku.rikka.app/download/"
 
 @Composable
-internal fun SetupPage(resumed: Int, onBack: () -> Unit, ask: (String) -> Unit) {
+internal fun SetupPage(
+    resumed: Int,
+    onBack: () -> Unit,
+    ask: (String) -> Unit,
+    onRequestSystemDelete: (List<Recording>) -> Unit = {},
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val bars = WindowInsets.systemBars.asPaddingValues()
     val density = LocalDensity.current
     val surface = MaterialTheme.colorScheme.surface
@@ -138,10 +177,26 @@ internal fun SetupPage(resumed: Int, onBack: () -> Unit, ask: (String) -> Unit) 
     val contacts = remember(resumed) { granted(Manifest.permission.READ_CONTACTS) }
     var modelIn by remember(resumed) { mutableStateOf(IndicModel.ready(context)) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var notifySaved by remember(resumed) { mutableStateOf(Auto.notifySaved(context)) }
+    var retention by remember(resumed) { mutableStateOf(Cleanup.retention(context)) }
+    var expandedKey by remember { mutableStateOf<String?>(null) }
+    var storageTick by remember { mutableIntStateOf(0) }
+    var pendingRetention by remember { mutableStateOf<Pair<Retention, List<Recording>>?>(null) }
+    var cleanUpOpen by remember { mutableStateOf(false) }
 
     remember(context) { UiPrefs.ensureLoaded(context) }
-    val storage by produceState<Recordings.StorageStats?>(null, resumed) {
+    val storage by produceState<Recordings.StorageStats?>(null, resumed, storageTick) {
         value = withContext(Dispatchers.IO) { Recordings.storageStats(context) }
+    }
+
+    fun deleteNow(targets: List<Recording>) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { Cleanup.deleteRecordings(context, targets) }
+            storageTick++
+            if (result.needsConfirmation.isNotEmpty()) {
+                onRequestSystemDelete(result.needsConfirmation)
+            }
+        }
     }
 
     Surface(Modifier.fillMaxSize(), color = surface) {
@@ -166,12 +221,41 @@ internal fun SetupPage(resumed: Int, onBack: () -> Unit, ask: (String) -> Unit) 
 
                 LookSection()
                 TringCompanionSection(resumed)
-                RecordingSection(mic = mic, notes = notes, contacts = contacts, service = service, ask = ask, open = ::open)
+                RecordingSection(mic = mic, notes = notes, notifySaved = notifySaved, contacts = contacts, service = service, ask = ask, open = ::open)
                 ScreeningSection(resumed = resumed, mic = mic, ask = ask, open = ::open)
                 CallAssistSection(resumed = resumed, open = ::open)
-                AfterCallSection()
+                AfterCallSection(
+                    notifySaved = notifySaved,
+                    onNotifySavedChange = { next ->
+                        notifySaved = next
+                        Auto.setNotifySaved(context, next)
+                    },
+                )
                 MoreSection(
                     storage = storage,
+                    retention = retention,
+                    expandedKey = expandedKey,
+                    onToggleExpand = { key -> expandedKey = if (expandedKey == key) null else key },
+                    onSelectRetention = { next ->
+                        expandedKey = null
+                        if (next == Retention.Off) {
+                            Cleanup.setRetention(context, Retention.Off)
+                            retention = Retention.Off
+                        } else {
+                            scope.launch {
+                                val old = withContext(Dispatchers.IO) {
+                                    Cleanup.expired(Recordings.list(context), next, System.currentTimeMillis())
+                                }
+                                if (old.isEmpty()) {
+                                    Cleanup.setRetention(context, next)
+                                    retention = next
+                                } else {
+                                    pendingRetention = next to old
+                                }
+                            }
+                        }
+                    },
+                    onOpenCleanUp = { cleanUpOpen = true },
                     modelIn = modelIn,
                     onRemoveModel = { confirmRemove = true },
                     onBack = onBack,
@@ -223,6 +307,39 @@ internal fun SetupPage(resumed: Int, onBack: () -> Unit, ask: (String) -> Unit) 
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Keep") } },
+        )
+    }
+
+    pendingRetention?.let { (next, old) ->
+        val bytes = remember(old) { Cleanup.totalBytes(old) }
+        val noun = if (old.size == 1) "recording" else "recordings"
+        AlertDialog(
+            onDismissRequest = { pendingRetention = null },
+            title = { Text("Delete ${old.size} older $noun?") },
+            text = {
+                Text(
+                    "${old.size} $noun older than ${next.label} (${CallSearch.formatStorageBytes(bytes)}) will be deleted now, and future ones automatically.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRetention = null
+                    Cleanup.setRetention(context, next)
+                    retention = next
+                    deleteNow(old)
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { pendingRetention = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (cleanUpOpen) {
+        CleanUpDialog(
+            onDelete = { targets ->
+                cleanUpOpen = false
+                deleteNow(targets)
+            },
+            onDismiss = { cleanUpOpen = false },
         )
     }
 }
@@ -331,6 +448,7 @@ private data class MissingStep(
 private fun RecordingSection(
     mic: Boolean,
     notes: Boolean,
+    notifySaved: Boolean,
     contacts: Boolean,
     service: Boolean,
     ask: (String) -> Unit,
@@ -343,7 +461,7 @@ private fun RecordingSection(
                 ask(Manifest.permission.RECORD_AUDIO)
             })
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notes) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notes && notifySaved) {
             add(MissingStep(Icons.Rounded.Notifications, "Notifications", "Alert when calls save", "Allow") {
                 ask(Manifest.permission.POST_NOTIFICATIONS)
             })
@@ -665,7 +783,7 @@ private fun CallAssistSection(resumed: Int, open: (Intent) -> Unit) {
         add { pos ->
             SettingsSwitchRow(
                 icon = Icons.Rounded.Dialpad,
-                title = "IVR & Hold for Me",
+                title = if (CallAssist.IVR_ENABLED) "IVR & Hold for Me" else "Hold for Me",
                 checked = on,
                 position = pos,
                 onChange = { next ->
@@ -674,20 +792,22 @@ private fun CallAssistSection(resumed: Int, open: (Intent) -> Unit) {
                 },
             )
         }
-        add { pos ->
-            SettingsActionRow(
-                icon = Icons.AutoMirrored.Rounded.MenuBook,
-                title = "Saved menus",
-                trailingText = when (savedMenus) {
-                    0 -> "None"
-                    1 -> "1"
-                    else -> "$savedMenus"
-                },
-                enabled = savedMenus > 0,
-                showChevron = savedMenus > 0,
-                position = pos,
-                onClick = { confirmClear = true },
-            )
+        if (CallAssist.IVR_ENABLED) {
+            add { pos ->
+                SettingsActionRow(
+                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                    title = "Saved menus",
+                    trailingText = when (savedMenus) {
+                        0 -> "None"
+                        1 -> "1"
+                        else -> "$savedMenus"
+                    },
+                    enabled = savedMenus > 0,
+                    showChevron = savedMenus > 0,
+                    position = pos,
+                    onClick = { confirmClear = true },
+                )
+            }
         }
     }
 
@@ -720,9 +840,12 @@ private fun CallAssistSection(resumed: Int, open: (Intent) -> Unit) {
     }
 }
 
-/** Whether a saved call is written out and summed up automatically after hanging up. */
+/** Whether a saved call is written out, summed up, or announced automatically after hanging up. */
 @Composable
-private fun AfterCallSection() {
+private fun AfterCallSection(
+    notifySaved: Boolean,
+    onNotifySavedChange: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     var write by remember { mutableStateOf(Auto.transcribe(context)) }
     var sum by remember { mutableStateOf(Auto.summarize(context)) }
@@ -743,11 +866,18 @@ private fun AfterCallSection() {
             icon = Icons.Rounded.AutoAwesome,
             title = "Auto-summarize",
             checked = sum,
-            position = CardPosition.BOTTOM,
+            position = CardPosition.MIDDLE,
             onChange = {
                 sum = it
                 Auto.setSummarize(context, it)
             },
+        )
+        SettingsSwitchRow(
+            icon = Icons.Rounded.Notifications,
+            title = "Notify when saved",
+            checked = notifySaved,
+            position = CardPosition.BOTTOM,
+            onChange = onNotifySavedChange,
         )
     }
 }
@@ -755,13 +885,19 @@ private fun AfterCallSection() {
 @Composable
 private fun MoreSection(
     storage: Recordings.StorageStats?,
+    retention: Retention,
+    expandedKey: String?,
+    onToggleExpand: (String) -> Unit,
+    onSelectRetention: (Retention) -> Unit,
+    onOpenCleanUp: () -> Unit,
     modelIn: Boolean,
     onRemoveModel: () -> Unit,
     onBack: () -> Unit,
     open: (Intent) -> Unit,
 ) {
     val context = LocalContext.current
-    val total = 4 + (if (modelIn) 1 else 0)
+    val hasRecordings = (storage?.count ?: 0) > 0
+    val total = 5 + (if (hasRecordings) 1 else 0) + (if (modelIn) 1 else 0)
     var cursor = 0
 
     SettingsSectionLabel("More")
@@ -775,6 +911,30 @@ private fun MoreSection(
             } ?: "…",
             position = cardPosition(cursor++, total),
         )
+
+        SettingsChoiceRow(
+            icon = Icons.Rounded.AutoDelete,
+            title = "Auto-delete",
+            selected = retention,
+            options = Retention.entries,
+            valueLabel = { it.label },
+            optionLabel = { it.shortLabel },
+            expanded = expandedKey == "autoDelete",
+            position = cardPosition(cursor++, total),
+            badgeActive = retention != Retention.Off,
+            onToggleExpand = { onToggleExpand("autoDelete") },
+            onSelect = onSelectRetention,
+        )
+
+        if (hasRecordings) {
+            SettingsActionRow(
+                icon = Icons.Rounded.DeleteSweep,
+                title = "Clean up",
+                trailingText = "Old calls",
+                position = cardPosition(cursor++, total),
+                onClick = onOpenCleanUp,
+            )
+        }
 
         if (modelIn) {
             SettingsActionRow(
@@ -812,6 +972,66 @@ private fun MoreSection(
             onClick = { open(Intent(Intent.ACTION_VIEW, Uri.parse(REPO))) },
         )
     }
+}
+
+@Composable
+private fun CleanUpDialog(
+    onDelete: (List<Recording>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = rememberSettingsHaptics()
+    var picked by remember { mutableStateOf(Retention.Month) }
+    val all by produceState<List<Recording>?>(null) {
+        value = withContext(Dispatchers.IO) { Recordings.list(context) }
+    }
+    val now = remember { System.currentTimeMillis() }
+    val targets = remember(all, picked, now) {
+        all?.let { Cleanup.expired(it, picked, now) }.orEmpty()
+    }
+    val bytes = remember(targets) { Cleanup.totalBytes(targets) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Clean up old calls") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Remove recordings older than:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ChoiceGroup(
+                    options = Retention.cleanupChoices,
+                    selected = picked,
+                    label = { it.shortLabel },
+                    onSelect = { picked = it },
+                )
+                Spacer(Modifier.height(2.dp))
+                val summary = when {
+                    all == null -> "Checking recordings…"
+                    targets.isEmpty() -> "No recordings older than ${picked.label}."
+                    targets.size == 1 -> "1 recording (${CallSearch.formatStorageBytes(bytes)}) will be deleted."
+                    else -> "${targets.size} recordings (${CallSearch.formatStorageBytes(bytes)}) will be deleted."
+                }
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (targets.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = targets.isNotEmpty(),
+                onClick = {
+                    haptics.play(SettingsHaptic.Tap)
+                    onDelete(targets)
+                },
+            ) { Text("Delete") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

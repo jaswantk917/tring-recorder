@@ -11,7 +11,16 @@ import android.os.Environment
 import android.provider.MediaStore
 
 /** [contactId]: who it was with in your contacts, if they are; [how]: "You picked up" and so on, if known */
-data class Recording(val id: Long, val uri: Uri, val who: String, val at: Long, val durationMs: Long, val contactId: Long? = null, val how: String? = null)
+data class Recording(
+    val id: Long,
+    val uri: Uri,
+    val who: String,
+    val at: Long,
+    val durationMs: Long,
+    val contactId: Long? = null,
+    val how: String? = null,
+    val sizeBytes: Long = 0L,
+)
 
 /** The calls this app recorded, from the phone's media library. */
 object Recordings {
@@ -52,6 +61,7 @@ object Recordings {
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
         )
         val found = ArrayList<Recording>()
         val looked = HashMap<String, Pair<Long, String>?>()
@@ -68,6 +78,7 @@ object Recordings {
                     durationMs = cursor.getLong(3),
                     contactId = contact?.first,
                     how = Callers.how(context, id),
+                    sizeBytes = cursor.getLong(4).coerceAtLeast(0L),
                 )
             }
         }

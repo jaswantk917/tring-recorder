@@ -40,12 +40,12 @@ class ShowcaseTest {
     private val hour = 60 * minute
     // the same quarter-hour grid and calls as Tring's showcase, so the two sets of pictures agree
     private val clock = System.currentTimeMillis() / (15 * minute) * (15 * minute)
-    private val babuLength = 6 * minute + 52_000
+    private val ranchoLength = 6 * minute + 52_000
     // a real file, so the player knows the call's length; silence is enough for a picture
-    private val babuSound by lazy { File(rule.activity.cacheDir, "showcase-babu.wav").apply { writeSilence(this, babuLength) } }
+    private val ranchoSound by lazy { File(rule.activity.cacheDir, "showcase-rancho.wav").apply { writeSilence(this, ranchoLength) } }
     private val calls by lazy {
         listOf(
-            Recording(910_001, Uri.fromFile(babuSound), "Babu Bhaiya", clock - 3 * hour - 38 * minute + 4_000, babuLength),
+            Recording(910_001, Uri.fromFile(ranchoSound), "Rancho", clock - 3 * hour - 38 * minute + 4_000, ranchoLength),
             Recording(910_002, Uri.parse("content://none/2"), "Simran", clock - 5 * hour - 12 * minute, 10 * minute + 10_000),
             Recording(910_003, Uri.parse("content://none/3"), "+91 90000 41234", clock - 2 * hour - 6 * minute, 48_000),
             Recording(910_004, Uri.parse("content://none/4"), "Anjali", clock - 2 * 24 * hour - 47 * minute, 5 * minute),
@@ -60,11 +60,11 @@ class ShowcaseTest {
         notes.saveTranscript(
             910_001,
             listOf(
-                Line(false, 0, "हाँ बोलो बाबू भैया, सुबह सुबह क्या हुआ?"),
-                Line(true, 5_000, "अरे राजू, कल दुकान सात बजे खोलनी है, सेठ जी का माल आने वाला है।"),
-                Line(false, 13_000, "सात बजे? ठीक है, मैं पहुँच जाऊँगा। श्याम को भी बोल दूँ?"),
-                Line(true, 21_000, "हाँ, उसको बोलना ठेला लेकर आए। और किराए के पैसे साथ लाना, कल आखिरी तारीख है।"),
-                Line(false, 34_000, "पैसों का इंतज़ाम हो जाएगा भैया, आप टेंशन मत लो।"),
+                Line(false, 0, "हाँ बोलो रैंचो, सुबह सुबह क्या हुआ?"),
+                Line(true, 5_000, "अरे राजू, कल लैब सात बजे खोलनी है, नया प्रोजेक्ट डेमो देना है।"),
+                Line(false, 13_000, "सात बजे? ठीक है, मैं पहुँच जाऊँगा। फरहान को भी बोल दूँ?"),
+                Line(true, 21_000, "हाँ, उसको बोलना कैमरा लेकर आए। और स्लाइड्स साथ लाना, कल आखिरी रिव्यू है।"),
+                Line(false, 34_000, "सब तैयार हो जाएगा यार, तुम टेंशन मत लो। ऑल इज़ वेल!"),
                 Line(true, 47_000, "और सुनो, फ़ोन उठाया करो। तीन बार लगाया तब जाके उठाया।"),
                 Line(false, 63_000, "हाँ हाँ, अब से पहली घंटी पे उठाऊँगा।"),
                 Line(true, 71_000, "चलो ठीक है, कल सुबह मिलते हैं।"),
@@ -74,18 +74,18 @@ class ShowcaseTest {
         val lengths = listOf(4_200, 7_100, 6_400, 11_800, 5_300, 14_600, 3_900, 9_200)
         val turns = ArrayList<Turn>()
         var at = 0
-        while (at < babuLength) {
+        while (at < ranchoLength) {
             val length = lengths[turns.size % lengths.size]
-            turns += Turn(at, minOf(at + length, babuLength.toInt()), them = turns.size % 2 == 1)
+            turns += Turn(at, minOf(at + length, ranchoLength.toInt()), them = turns.size % 2 == 1)
             at += length + 600
         }
         Turns.write(turns, notes.turnsFile(910_001))
-        notes.saveSummary(910_001, "• Shop opens at 7 tomorrow; Seth ji's goods arrive.\n• Ask Shyam to bring the cart.\n• Bring the rent; it's due tomorrow.")
+        notes.saveSummary(910_001, "• Lab opens at 7 tomorrow for the demo.\n• Ask Farhan to bring his camera.\n• Bring slides for the final review.")
         notes.saveSummary(910_002, "• Train at 9:15 pm, platform 4.\n• Simran will wait at gate 2.\n• Don't be late.")
-        notes.saveSummary(910_003, "• A courier for Munna, waiting at the gate.")
+        notes.saveSummary(910_003, "• A parcel for Munna, waiting at the gate.")
         notes.saveSummary(910_004, "• Basketball match on Sunday.\n• Anjali needs a lift.")
         notes.saveLately(
-            "• Shop opens at 7 tomorrow, and the rent is due.\n• Simran's train leaves at 9:15 from platform 4.\n• Anjali's match is on Sunday.",
+            "• Lab opens at 7 tomorrow for the demo.\n• Simran's train leaves at 9:15 from platform 4.\n• Anjali's match is on Sunday.",
             calls.maxOf { it.at },
         )
     }
@@ -93,7 +93,7 @@ class ShowcaseTest {
     @After
     fun clear() {
         calls.forEach { notes.forget(it.id) }
-        babuSound.delete()
+        ranchoSound.delete()
     }
 
     private fun writeSilence(file: File, lengthMs: Long) {

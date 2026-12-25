@@ -42,8 +42,8 @@ data class Minute(val index: Int, val lines: List<Line>) {
  * end of the call), the transcript, and the summary. In the app's private files, keyed by the
  * recording's MediaStore id, so they go when the app does.
  */
-class Notes(private val context: Context) {
-    private val dir = File(context.filesDir, "notes").apply { mkdirs() }
+class Notes(private val context: Context, root: File? = null) {
+    private val dir = File(root ?: context.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp", "tring-preview"), "notes").apply { mkdirs() }
 
     fun turnsFile(id: Long) = File(dir, "$id.turns")
     fun turns(id: Long) = Turns.read(turnsFile(id))

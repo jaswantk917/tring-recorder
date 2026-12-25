@@ -39,6 +39,15 @@ object Callers {
         edit.apply()
     }
 
+    /** removes per-recording metadata when a call is deleted */
+    fun forget(context: Context, id: Long) {
+        prefs(context).edit()
+            .remove("call:$id")
+            .remove("how:$id")
+            .remove("screened:$id")
+            .apply()
+    }
+
     /** how the call went, for its page: who called, and whether it was screened before you picked up; null if not known */
     fun how(context: Context, id: Long): String? {
         val prefs = prefs(context)

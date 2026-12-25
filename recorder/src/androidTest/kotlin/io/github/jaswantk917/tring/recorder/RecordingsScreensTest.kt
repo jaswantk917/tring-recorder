@@ -262,10 +262,21 @@ class RecordingsScreensTest {
         rule.onNodeWithText("Pure black").assertIsDisplayed()
         snap("settings-top")
 
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("IVR & Hold for Me"))
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Hold for Me"))
         rule.onNodeWithText("Call assist").assertIsDisplayed()
-        rule.onNodeWithText("IVR & Hold for Me").assertIsDisplayed()
+        rule.onNodeWithText("Hold for Me").assertIsDisplayed()
         snap("settings-call-assist")
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Notify when saved"))
+        rule.onNodeWithText("Notify when saved").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertFalse(Auto.notifySaved(context))
+        rule.onNodeWithText("Notify when saved").performClick()
+        rule.waitForIdle()
+        assertTrue(Auto.notifySaved(context))
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Auto-delete"))
+        rule.onNodeWithText("Auto-delete").assertIsDisplayed()
 
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Tring++ ${BuildConfig.VERSION_NAME}", substring = true))
         rule.onNodeWithText("Source code").assertIsDisplayed()

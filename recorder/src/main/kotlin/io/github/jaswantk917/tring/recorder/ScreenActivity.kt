@@ -121,7 +121,12 @@ private fun hint(live: Screening.Live) = when (live.stage) {
 }
 
 @Composable
-internal fun ScreenPage(live: Screening.Live, onPickUp: () -> Unit, onHangUp: () -> Unit) {
+internal fun ScreenPage(
+    live: Screening.Live,
+    onPickUp: () -> Unit,
+    onHangUp: () -> Unit,
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val ringing = live.stage == Screening.Stage.Ringing
@@ -130,7 +135,7 @@ internal fun ScreenPage(live: Screening.Live, onPickUp: () -> Unit, onHangUp: ()
     val glow by animateColorAsState(if (ringing) scheme.primary.copy(alpha = 0.3f) else scheme.surfaceContainerHigh, motion.slowEffectsSpec(), label = "glow")
     Surface(Modifier.fillMaxSize(), color = scheme.surface) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to glow, 0.55f to scheme.surface))) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(top = topPadding).padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Pulse(active = !over)
                     Spacer(Modifier.width(10.dp))

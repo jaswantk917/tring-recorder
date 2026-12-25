@@ -1,0 +1,3 @@
+• New Settings → After calls toggle ("Notify when saved") to turn off post-recording save & summary notifications while keeping voicemail, Hold for Me, and update alerts
+• New Settings → More retention controls: scheduled "Auto-delete" (7 / 30 / 90 days / 1 year) plus an on-demand "Clean up" sweep for older recordings
+• Temporarily disabled the IVR phone menu feature while keeping Hold for Me active

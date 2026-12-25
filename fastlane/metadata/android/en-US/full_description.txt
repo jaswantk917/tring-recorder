@@ -11,7 +11,6 @@ CALL RECORDING & OFFLINE TRANSCRIPTS
 LIVE CALL SCREENING & AI CALL ASSIST (OPTIONAL, VIA SHIZUKU — NO ROOT)
 • Screen unknown callers: answers quietly, transcribes live as they speak, rings if important, or saves a voicemail.
 • Unanswered call voicemail: picks up after 27 seconds and takes a message for you.
-• Live IVR Phone Menu: turns automated helpline prompts ("Press 1 for English…") into tappable buttons directly on Tring's call screen.
 • Hold for Me: waits on hold music and alerts you the moment a human picks up.
 
 100% ON THIS PHONE

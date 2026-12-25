@@ -135,4 +135,12 @@ class CallSearchTest {
         assertFalse(CallAssist.isReady(enabled = true, speechSupported = true, shellConnected = false, audioWorks = true))
         assertFalse(CallAssist.isReady(enabled = true, speechSupported = true, shellConnected = true, audioWorks = false))
     }
+
+    @Test
+    fun ivrIsDisabledWhileHoldRemainsAllowed() {
+        assertFalse(CallAssist.IVR_ENABLED)
+        assertFalse(CallAssist.isModeAllowed(CallAssist.Mode.Ivr))
+        assertFalse(CallAssist.isModeAllowed(CallAssist.Mode.Off))
+        assertTrue(CallAssist.isModeAllowed(CallAssist.Mode.Hold))
+    }
 }
