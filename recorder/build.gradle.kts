@@ -16,8 +16,8 @@ android {
         applicationId = "io.github.jaswantk917.tring.recorder"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 27
-        versionName = "1.26"
+        versionCode = 28
+        versionName = "1.27"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Shruti's engine comes prebuilt for arm64 only; its C++ brings no runtime of its own
         ndk { abiFilters += "arm64-v8a" }
@@ -88,6 +88,7 @@ android {
 dependencies {
     implementation(libs.core.ktx)
     implementation(libs.activity.compose)
+    implementation(libs.navigationevent)
     implementation(libs.lifecycle.runtime.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

@@ -1,0 +1,1 @@
+• Fixed a crash when dismissing a pop-up menu mid-predictive-back gesture by pinning androidx.navigationevent to 1.2.0
