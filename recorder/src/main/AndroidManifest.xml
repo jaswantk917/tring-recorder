@@ -117,7 +117,8 @@
             android:showWhenLocked="true"
             android:taskAffinity=".screening"
             android:theme="@android:style/Theme.Material.NoActionBar"
-            android:turnScreenOn="true" />
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

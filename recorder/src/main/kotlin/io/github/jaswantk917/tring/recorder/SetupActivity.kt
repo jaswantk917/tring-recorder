@@ -674,7 +674,11 @@ private fun ScreeningSection(
             }
         }
 
-        CallerHears(position = CardPosition.BOTTOM)
+        CallerHears(
+            position = CardPosition.BOTTOM,
+            mic = mic,
+            askMic = { ask(Manifest.permission.RECORD_AUDIO) },
+        )
     }
 }
 

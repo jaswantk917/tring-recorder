@@ -14,4 +14,5 @@ interface IScreenShell {
     boolean audioReady() = 7;
     ParcelFileDescriptor tapDownlink() = 8;
     void stopDownlink() = 9;
+    void renewGuard(long durationMs) = 10;
 }
