@@ -68,6 +68,25 @@ class RecordingsProvider : ContentProvider() {
                 val taking = Screening.expect(context, arg, extras?.getBoolean("stranger") == true)
                 return Bundle().apply { putBoolean("taking", taking) }
             }
+            "screen_status" -> return Bundle().apply { putBoolean("ready", Screening.canRun(context)) }
+            "voicemail" -> {
+                val taken = Screening.takeNow(context, arg.orEmpty(), meeting = false)
+                return Bundle().apply { putBoolean("taken", taken) }
+            }
+            "meeting" -> {
+                val kind = MeetingReplies.CallContext.parse(extras?.getString("kind"))
+                val taken = Screening.takeNow(context, arg.orEmpty(), meeting = true, callContext = kind)
+                return Bundle().apply { putBoolean("taken", taken) }
+            }
+            "screen_open" -> {
+                val active = Screening.isActive()
+                val opened = if (active) Screening.reopen(context) else false
+                return Bundle().apply {
+                    putBoolean("active", active)
+                    putBoolean("opened", opened)
+                    if (active) putParcelable("intent", ScreenNotification.openIntent(context))
+                }
+            }
         }
         return null
     }

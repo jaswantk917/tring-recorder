@@ -67,6 +67,11 @@ class ShellService : IScreenShell.Stub() {
     }
 
     @Synchronized
+    override fun renewGuard(durationMs: Long) {
+        guard?.renew(durationMs)
+    }
+
+    @Synchronized
     override fun listen(greeting: ParcelFileDescriptor): ParcelFileDescriptor {
         line?.stop()
         val (read, write) = ParcelFileDescriptor.createPipe()
@@ -105,7 +110,7 @@ class ShellService : IScreenShell.Stub() {
 
     /** while a call is held silently: the app's death or the time limit puts it back to ringing */
     private inner class Guard(private val adapter: IBinder, private val callId: String, private val app: IBinder) : IBinder.DeathRecipient {
-        private val limit: ScheduledFuture<*> = timer.schedule(Runnable { giveBack() }, LONGEST_MS, TimeUnit.MILLISECONDS)
+        private var limit: ScheduledFuture<*> = timer.schedule(Runnable { giveBack() }, LONGEST_MS, TimeUnit.MILLISECONDS)
         private var done = false
 
         init {
@@ -113,6 +118,16 @@ class ShellService : IScreenShell.Stub() {
         }
 
         override fun binderDied() = giveBack()
+
+        /** Extends the safety deadline while an interactive Meeting mode call is active. */
+        fun renew(durationMs: Long) {
+            synchronized(this@ShellService) {
+                if (done) return
+                limit.cancel(false)
+                val clamped = durationMs.coerceIn(10_000L, MAX_GUARD_MS)
+                limit = timer.schedule(Runnable { giveBack() }, clamped, TimeUnit.MILLISECONDS)
+            }
+        }
 
         private fun giveBack() {
             synchronized(this@ShellService) {
@@ -136,10 +151,10 @@ class ShellService : IScreenShell.Stub() {
         }
     }
 
-    /** plays the greeting into the call, then sends what the caller says down [out] */
+    /** plays the greeting and any live replies serially into the call, while sending what the caller says down [out] */
     private class CallLine(greeting: ParcelFileDescriptor, private val out: ParcelFileDescriptor) {
         @Volatile private var running = true
-        @Volatile private var track: AudioTrack? = null
+        private val txQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
 
         init {
             thread(name = "call-line") {
@@ -156,11 +171,12 @@ class ShellService : IScreenShell.Stub() {
 
         fun stop() {
             running = false
+            txQueue.offer(ByteArray(0))
         }
 
         fun say(pcm: ByteArray) {
-            val speaker = track ?: return
-            thread(name = "call-say") { runCatching { speaker.write(pcm, 0, pcm.size) } }
+            if (!running || pcm.isEmpty()) return
+            txQueue.offer(pcm)
         }
 
         private fun run(voice: ByteArray) {
@@ -172,12 +188,25 @@ class ShellService : IScreenShell.Stub() {
             Thread.sleep(SETTLE_MS)
             val record = openRecord()
             val speaker = openSpeaker()
+            var txThread: Thread? = null
             try {
                 if (record.state != AudioRecord.STATE_INITIALIZED || speaker.state != AudioTrack.STATE_INITIALIZED) error("call audio didn't open")
-                track = speaker
                 record.startRecording()
                 speaker.play()
-                thread(name = "call-greet") { runCatching { speaker.write(voice, 0, voice.size) } }
+                val gap = ByteArray(Pcm.RATE * 2 * 100 / 1_000) // 100 ms breathing room between queued replies
+                txThread = thread(name = "call-tx") {
+                    runCatching {
+                        if (voice.isNotEmpty() && running) {
+                            speaker.write(voice, 0, voice.size)
+                        }
+                        while (running) {
+                            val next = txQueue.take()
+                            if (!running || next.isEmpty()) break
+                            speaker.write(next, 0, next.size)
+                            if (running) speaker.write(gap, 0, gap.size)
+                        }
+                    }
+                }
                 var skip = voice.size.toLong()
                 val buffer = ByteArray(1_280)
                 ParcelFileDescriptor.AutoCloseOutputStream(out).use { sink ->
@@ -195,10 +224,12 @@ class ShellService : IScreenShell.Stub() {
                     }
                 }
             } finally {
-                track = null
+                running = false
+                txQueue.offer(ByteArray(0))
+                runCatching { speaker.stop() }
+                txThread?.join(500)
                 runCatching { record.stop() }
                 record.release()
-                runCatching { speaker.stop() }
                 speaker.release()
             }
         }
@@ -261,6 +292,7 @@ class ShellService : IScreenShell.Stub() {
         const val PRESET_VOICE_DOWNLINK = 3
         const val REDIRECT_PSTN = 1
         const val LONGEST_MS = 90_000L
+        const val MAX_GUARD_MS = 30 * 60_000L
         const val WAIT_MS = 6_000L
         const val SETTLE_MS = 300L
         const val MODE_EVERY = 12

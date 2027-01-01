@@ -3,6 +3,7 @@ package io.github.jaswantk917.tring.recorder
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -23,11 +24,14 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,20 +39,36 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -67,13 +87,22 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** The call being screened, full screen and over the lock screen: what they're saying, and your say. */
+/**
+ * Full-screen live call handler over the lock screen: Call Screening, Live Voicemail, and
+ * interactive Tap & Talk (read what the caller says + send spoken replies).
+ */
 class ScreenActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -81,6 +110,10 @@ class ScreenActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Back leaves the active call alive in its notification + Recents instead of closing the screen
+        onBackPressedDispatcher.addCallback(this) {
+            if (Screening.isActive()) moveTaskToBack(true) else finishAndRemoveTask()
+        }
         setContent {
             RecorderTheme {
                 val live by Screening.live.collectAsState()
@@ -94,11 +127,22 @@ class ScreenActivity : ComponentActivity() {
                         else -> Unit
                     }
                 }
-                live?.let { ScreenPage(it, onPickUp = Screening::pickUp, onHangUp = Screening::hangUp) }
+                live?.let {
+                    ScreenPage(
+                        live = it,
+                        onPickUp = Screening::pickUp,
+                        onHangUp = Screening::hangUp,
+                        onReply = Screening::reply,
+                        onCycleVoiceLang = Screening::cycleVoiceLang,
+                    )
+                }
             }
         }
     }
 }
+
+private val AnswerGreen = Color(0xFF1E8E3E)
+private val HangUpRed = Color(0xFFD93025)
 
 private fun title(live: Screening.Live) = when (live.stage) {
     Screening.Stage.Greeting -> "Asking who it is"
@@ -106,8 +150,13 @@ private fun title(live: Screening.Live) = when (live.stage) {
     Screening.Stage.Deciding -> "Thinking it over"
     Screening.Stage.Ringing -> "This one's for you"
     Screening.Stage.Message -> "Taking a message"
+    Screening.Stage.Meeting -> "Tap & Talk"
     Screening.Stage.Connected -> "Connected"
-    Screening.Stage.Ended -> if (live.saved) "Message saved" else "Call ended"
+    Screening.Stage.Ended -> when {
+        live.saved && live.meetingSession -> "Tap & Talk call saved"
+        live.saved -> "Message saved"
+        else -> "Call ended"
+    }
 }
 
 private fun hint(live: Screening.Live) = when (live.stage) {
@@ -116,6 +165,7 @@ private fun hint(live: Screening.Live) = when (live.stage) {
     Screening.Stage.Deciding -> "Deciding if it's worth ringing you."
     Screening.Stage.Ringing -> live.reason ?: "Pick up whenever you like."
     Screening.Stage.Message -> live.reason ?: "They're leaving a message."
+    Screening.Stage.Meeting -> live.reason ?: "Silent on your side · Tap or type to speak to them."
     Screening.Stage.Connected -> ""
     Screening.Stage.Ended -> if (live.saved) "It's in your recordings." else "Nothing was said."
 }
@@ -126,7 +176,21 @@ internal fun ScreenPage(
     onPickUp: () -> Unit,
     onHangUp: () -> Unit,
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    onReply: (text: String, quickReplyId: String?) -> Boolean = { _, _ -> true },
+    onCycleVoiceLang: () -> Unit = {},
 ) {
+    if (live.stage == Screening.Stage.Meeting) {
+        MeetingCallPage(
+            live = live,
+            onPickUp = onPickUp,
+            onHangUp = onHangUp,
+            onReply = onReply,
+            onCycleVoiceLang = onCycleVoiceLang,
+            topPadding = topPadding,
+        )
+        return
+    }
+
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val ringing = live.stage == Screening.Stage.Ringing
@@ -139,7 +203,7 @@ internal fun ScreenPage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Pulse(active = !over)
                     Spacer(Modifier.width(10.dp))
-                    Text(live.who, style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+                    Text(live.who, style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 AnimatedContent(
                     title(live),
@@ -153,11 +217,29 @@ internal fun ScreenPage(
                 AnimatedContent(hint(live), transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "hint", modifier = Modifier.padding(top = 8.dp)) {
                     Text(it, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
                 }
-                Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.TopStart) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.TopStart) {
                     if (live.words.isBlank()) {
                         if (!over) VoiceBars(Modifier.align(Alignment.Center))
                     } else {
                         Spoken(live.words)
+                    }
+                }
+                AnimatedVisibility(!over && live.canReply) {
+                    Column(Modifier.padding(bottom = 12.dp)) {
+                        Text(
+                            "Or reply with Tap & Talk",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                        QuickReplyStrip(
+                            callContext = live.callContext,
+                            enabled = !live.replyQueueFull,
+                            onSelect = { reply ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onReply(reply.spoken, reply.id)
+                            },
+                        )
                     }
                 }
                 AnimatedVisibility(!over) {
@@ -171,7 +253,7 @@ internal fun ScreenPage(
                                 onPickUp()
                             },
                             interactionSource = press,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E8E3E), contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = AnswerGreen, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).scale(size),
                         ) {
                             Icon(Icons.Rounded.Call, null)
@@ -183,7 +265,7 @@ internal fun ScreenPage(
                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                 onHangUp()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025), contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = HangUpRed, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                         ) {
                             Icon(Icons.Rounded.CallEnd, null)
@@ -192,6 +274,393 @@ internal fun ScreenPage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive Tap & Talk layout: caller + voice actions pinned cleanly at the top (so the
+ * keyboard never hides Hang up / Switch to voice), scrollable chat bubbles in the middle,
+ * context-aware 1-tap quick replies and message composer docked above the IME.
+ */
+@Composable
+private fun MeetingCallPage(
+    live: Screening.Live,
+    onPickUp: () -> Unit,
+    onHangUp: () -> Unit,
+    onReply: (text: String, quickReplyId: String?) -> Boolean,
+    onCycleVoiceLang: () -> Unit,
+    topPadding: androidx.compose.ui.unit.Dp,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val draft = rememberTextFieldState()
+    val listState = rememberLazyListState()
+
+    val entries = live.entries
+    val latestText = entries.lastOrNull()?.text.orEmpty()
+    LaunchedEffect(entries.size, latestText.length) {
+        if (entries.isNotEmpty()) {
+            listState.animateScrollToItem(entries.lastIndex)
+        }
+    }
+
+    fun sendDraft() {
+        val clean = draft.text.toString().trim()
+        if (clean.isEmpty() || live.replyQueueFull) return
+        if (onReply(clean, null)) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            draft.clearText()
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = scheme.surface) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(0f to scheme.primaryContainer.copy(alpha = 0.24f), 0.35f to scheme.surface)),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(top = topPadding),
+            ) {
+                // Top bar: caller identity + Switch to voice + Hang up (always reachable above IME)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Pulse(active = true)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            live.who,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Tap & Talk · silent",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(AnswerGreen)
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                onPickUp()
+                            }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Call, contentDescription = "Switch to voice", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Voice", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(HangUpRed)
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                onHangUp()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.CallEnd, contentDescription = "Hang up", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                // Live conversation feed
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (entries.isEmpty()) {
+                        Column(
+                            Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            VoiceBars()
+                            Text(
+                                live.reason ?: "They can't hear your room.\nTheir words appear here as they speak.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(entries, key = { it.id }) { entry ->
+                                when (entry) {
+                                    is MeetingTranscript.Entry.Caller -> CallerBubble(entry)
+                                    is MeetingTranscript.Entry.You -> ReplyBubble(entry)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Context-aware 1-tap quick replies
+                QuickReplyStrip(
+                    callContext = live.callContext,
+                    enabled = !live.replyQueueFull,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    onSelect = { reply ->
+                        if (onReply(reply.spoken, reply.id)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    },
+                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                )
+
+                AnimatedVisibility(visible = live.replyQueueFull) {
+                    Text(
+                        "1 reply queued up next — wait a moment to send another",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                    )
+                }
+
+                // Composer bar: voice language chip + text box + Send
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHigh)
+                            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), CircleShape)
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                onCycleVoiceLang()
+                            }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            live.voiceLang.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.primary,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 46.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(scheme.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (draft.text.isEmpty()) {
+                            Text(
+                                "Type to speak…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        BasicTextField(
+                            state = draft,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                            cursorBrush = SolidColor(scheme.primary),
+                            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Send,
+                            ),
+                            onKeyboardAction = { sendDraft() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    val canSend = draft.text.isNotBlank() && !live.replyQueueFull
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) scheme.primary else scheme.surfaceContainerHighest)
+                            .clickable(enabled = canSend, role = Role.Button, onClick = ::sendDraft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Speak reply",
+                            tint = if (canSend) scheme.onPrimary else scheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallerBubble(entry: MeetingTranscript.Entry.Caller) {
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+        Column(
+            Modifier
+                .widthIn(max = 310.dp)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp))
+                .background(scheme.surfaceContainerHigh)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .animateContentSize(),
+        ) {
+            Text(
+                entry.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = scheme.onSurface,
+            )
+            if (entry.live) {
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Pulse(active = true)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Speaking", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyBubble(entry: MeetingTranscript.Entry.You) {
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(
+            Modifier
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                .background(scheme.primaryContainer)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Text(
+                entry.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = scheme.onPrimaryContainer,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entry.state == MeetingTranscript.ReplyState.Speaking) {
+                    Icon(
+                        Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                } else if (entry.state == MeetingTranscript.ReplyState.Queued) {
+                    Icon(
+                        Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = scheme.onPrimaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                } else if (entry.recordedVoice) {
+                    Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = scheme.onPrimaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                val prefix = if (entry.recordedVoice) "Your voice · " else ""
+                val statusText = when (entry.state) {
+                    MeetingTranscript.ReplyState.Queued -> "Up next…"
+                    MeetingTranscript.ReplyState.Preparing -> "Preparing…"
+                    MeetingTranscript.ReplyState.Speaking -> "${prefix}Speaking…"
+                    MeetingTranscript.ReplyState.Spoken -> "${prefix}Spoken"
+                    MeetingTranscript.ReplyState.Failed -> "Couldn't speak"
+                }
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (entry.state == MeetingTranscript.ReplyState.Failed) scheme.error else scheme.onPrimaryContainer.copy(alpha = 0.75f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickReplyStrip(
+    callContext: MeetingReplies.CallContext,
+    onSelect: (MeetingReplies.QuickReply) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val replies = remember(callContext) { MeetingReplies.forContext(callContext) }
+    val recordedIds = remember(callContext) {
+        replies.filter { MeetingReplies.isRecorded(context, it.id) }.map { it.id }.toSet()
+    }
+    LazyRow(
+        modifier = modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.45f },
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(replies, key = { it.id }) { reply ->
+            val hasVoice = reply.id in recordedIds
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(if (hasVoice) scheme.secondaryContainer else scheme.surfaceContainerHigh)
+                    .border(
+                        1.dp,
+                        if (hasVoice) scheme.secondary.copy(alpha = 0.35f) else scheme.outlineVariant.copy(alpha = 0.45f),
+                        CircleShape,
+                    )
+                    .clickable(enabled = enabled, role = Role.Button) { onSelect(reply) }
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasVoice) {
+                    Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = scheme.onSecondaryContainer,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    reply.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (hasVoice) scheme.onSecondaryContainer else scheme.onSurface,
+                    maxLines = 1,
+                )
             }
         }
     }

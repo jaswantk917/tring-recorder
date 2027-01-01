@@ -1,16 +1,28 @@
 package io.github.jaswantk917.tring.recorder
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,8 +31,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -32,7 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,56 +58,170 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * The words a screened or unanswered caller hears, each with a button to hear it as they will,
- * and a whole call played through: the greeting and its beep, the pause while they speak, the
- * thanks. Styled as a suite segmented card so it sits natively inside Tring++ Settings.
+ * The words a screened, voicemail, or Meeting mode caller hears — either spoken by the phone's
+ * voice or recorded directly in your own voice — plus optional voice clips for Meeting quick replies.
  */
 @Composable
-internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
+internal fun CallerHears(
+    position: CardPosition = CardPosition.SINGLE,
+    mic: Boolean = true,
+    askMic: () -> Unit = {},
+) {
     val context = LocalContext.current
     val haptics = rememberSettingsHaptics()
     val feedback = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
-    var hello by remember { mutableStateOf(Greeting.helloText(context)) }
-    var thanks by remember { mutableStateOf(Greeting.thanksText(context)) }
+
+    var refresh by remember { mutableIntStateOf(0) }
+    var hello by remember(refresh) { mutableStateOf(Greeting.helloText(context)) }
+    var thanks by remember(refresh) { mutableStateOf(Greeting.thanksText(context)) }
+    var meeting by remember(refresh) { mutableStateOf(Greeting.meetingText(context)) }
     var editing by remember { mutableStateOf(false) }
     var making by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    // which one is playing: "hello", "thanks" or "call"
+    var showQuickReplies by remember { mutableStateOf(false) }
+
+    // which clip is playing: "hello", "thanks", "meeting", "call", or "reply:<id>"
     var playing by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    DisposableEffect(Unit) { onDispose { job?.cancel() } }
+    var playJob by remember { mutableStateOf<Job?>(null) }
+
+    // which prompt/reply is actively recording your own voice
+    var recordingTarget by remember { mutableStateOf<String?>(null) }
+    var recordError by remember { mutableStateOf<String?>(null) }
+    var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            playJob?.cancel()
+            recorder?.cancel()
+            recorder = null
+        }
+    }
 
     fun play(what: String) {
-        job?.cancel()
+        playJob?.cancel()
         if (playing == what) {
             playing = null
             return
         }
         haptics.play(SettingsHaptic.Tap)
         playing = what
-        job = scope.launch {
+        playJob = scope.launch {
             try {
-                when (what) {
-                    "hello" -> Rehearsal.play(listOf(Greeting.hello(context)))
-                    "thanks" -> Rehearsal.play(listOf(Greeting.thanks(context)))
-                    // their few words would fill this pause
-                    else -> Rehearsal.play(listOf(Greeting.hello(context), Greeting.thanks(context)), gapMs = 2_500)
+                when {
+                    what == "hello" -> Rehearsal.play(listOf(Greeting.hello(context)))
+                    what == "thanks" -> Rehearsal.play(listOf(Greeting.thanks(context)))
+                    what == "meeting" -> Rehearsal.play(listOf(Greeting.meeting(context)))
+                    what == "call" -> Rehearsal.play(listOf(Greeting.hello(context), Greeting.thanks(context)), gapMs = 2_500)
+                    what.startsWith("reply:") -> {
+                        val id = what.removePrefix("reply:")
+                        if (MeetingReplies.isRecorded(context, id)) {
+                            Rehearsal.play(listOf(MeetingReplies.recordedFile(context, id)))
+                        }
+                    }
                 }
             } finally {
                 if (playing == what) playing = null
             }
         }
     }
+
+    fun cancelRecording() {
+        recorder?.cancel()
+        recorder = null
+        recordingTarget = null
+        recordError = null
+    }
+
+    fun finishRecording(target: String, raw: ShortArray) {
+        recorder = null
+        recordingTarget = null
+        scope.launch {
+            val saved = when {
+                target == "hello" -> Greeting.saveRecording(context, Greeting.Kind.Hello, raw)
+                target == "thanks" -> Greeting.saveRecording(context, Greeting.Kind.Thanks, raw)
+                target == "meeting" -> Greeting.saveRecording(context, Greeting.Kind.Meeting, raw)
+                target.startsWith("reply:") -> MeetingReplies.saveRecording(context, target.removePrefix("reply:"), raw)
+                else -> false
+            }
+            if (saved) {
+                feedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                recordError = null
+                refresh++
+                play(target)
+            } else {
+                feedback.performHapticFeedback(HapticFeedbackType.Reject)
+                recordError = "Didn't catch your voice — speak a bit closer and try again."
+            }
+        }
+    }
+
+    fun startRecording(target: String) {
+        if (!mic) {
+            askMic()
+            return
+        }
+        playJob?.cancel()
+        playing = null
+        recorder?.cancel()
+        recordError = null
+        haptics.play(SettingsHaptic.ToggleOn)
+        val rec = VoiceRecorder(
+            onLimitReached = { raw ->
+                scope.launch {
+                    if (recordingTarget == target) finishRecording(target, raw)
+                }
+            },
+        )
+        if (rec.start()) {
+            recorder = rec
+            recordingTarget = target
+        } else {
+            recordError = "Couldn't open the microphone."
+        }
+    }
+
+    fun stopAndSave() {
+        val target = recordingTarget ?: return
+        val rec = recorder ?: return
+        val raw = rec.stop()
+        finishRecording(target, raw)
+    }
+
+    fun revertToPhoneVoice(kind: Greeting.Kind) {
+        playJob?.cancel()
+        playing = null
+        scope.launch {
+            val ok = Greeting.usePhoneVoice(context, kind)
+            if (ok) {
+                feedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                refresh++
+            } else {
+                feedback.performHapticFeedback(HapticFeedbackType.Reject)
+                recordError = "Phone voice isn't available for this text — install a TTS voice or keep your recording."
+            }
+        }
+    }
+
+    val helloRecorded = remember(refresh) { Greeting.isRecorded(context, Greeting.Kind.Hello) }
+    val thanksRecorded = remember(refresh) { Greeting.isRecorded(context, Greeting.Kind.Thanks) }
+    val meetingRecorded = remember(refresh) { Greeting.isRecorded(context, Greeting.Kind.Meeting) }
+
+    val quickReplies = remember { MeetingReplies.recordableIds.mapNotNull(MeetingReplies::byId) }
+    val recordedQuickCount = remember(refresh) { quickReplies.count { MeetingReplies.isRecorded(context, it.id) } }
 
     SettingsCard(position = position) {
         Column(
@@ -101,22 +233,29 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(if (playing != null || editing) scheme.primaryContainer else scheme.surfaceContainerHighest),
+                        .background(if (playing != null || editing || recordingTarget != null) scheme.primaryContainer else scheme.surfaceContainerHighest),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Rounded.RecordVoiceOver,
                         contentDescription = null,
-                        tint = if (playing != null || editing) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                        tint = if (playing != null || editing || recordingTarget != null) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
                 Spacer(Modifier.width(14.dp))
-                Text("What callers hear", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                if (!editing && !making) {
+                Column(Modifier.weight(1f)) {
+                    Text("What callers hear", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Phone voice or your own recording",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (!editing && !making && recordingTarget == null) {
                     TextButton(onClick = {
                         haptics.play(SettingsHaptic.Tap)
-                        job?.cancel()
+                        playJob?.cancel()
                         playing = null
                         editing = true
                     }) {
@@ -127,10 +266,20 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
                 }
             }
 
+            if (recordError != null) {
+                Text(
+                    recordError!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+
             AnimatedContent(editing, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "editing") { open ->
                 if (open) {
                     var newHello by remember { mutableStateOf(hello) }
                     var newThanks by remember { mutableStateOf(thanks) }
+                    var newMeeting by remember { mutableStateOf(meeting) }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             newHello,
@@ -144,6 +293,12 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
                             label = { Text("After their message") },
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        OutlinedTextField(
+                            newMeeting,
+                            { newMeeting = it; failed = false },
+                            label = { Text("Tap & Talk opener") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         if (failed) {
                             Text(
                                 "The phone has no voice for that. Add one in text-to-speech settings, or write in Hindi or English.",
@@ -152,8 +307,12 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (newHello != Greeting.HELLO || newThanks != Greeting.THANKS) {
-                                TextButton(onClick = { newHello = Greeting.HELLO; newThanks = Greeting.THANKS }) {
+                            if (newHello != Greeting.HELLO || newThanks != Greeting.THANKS || newMeeting != Greeting.MEETING) {
+                                TextButton(onClick = {
+                                    newHello = Greeting.HELLO
+                                    newThanks = Greeting.THANKS
+                                    newMeeting = Greeting.MEETING
+                                }) {
                                     Text("Reset")
                                 }
                             }
@@ -164,12 +323,11 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
                                 onClick = {
                                     making = true
                                     scope.launch {
-                                        val done = Greeting.change(context, newHello, newThanks)
+                                        val done = Greeting.change(context, newHello, newThanks, newMeeting)
                                         making = false
                                         if (done) {
                                             feedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                                            hello = Greeting.helloText(context)
-                                            thanks = Greeting.thanksText(context)
+                                            refresh++
                                             editing = false
                                             play("call")
                                         } else {
@@ -189,15 +347,139 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Line("First", hello, playing == "hello", RoundedCornerShape(18.dp, 18.dp, 4.dp, 4.dp)) { play("hello") }
-                        Line("After their message", thanks, playing == "thanks", RoundedCornerShape(4.dp, 4.dp, 18.dp, 18.dp)) { play("thanks") }
+                        PromptLine(
+                            title = "First",
+                            words = if (helloRecorded) "Your voice · ${formatSeconds(Greeting.recordedDurationMs(context, Greeting.Kind.Hello))} + beep" else hello,
+                            recorded = helloRecorded,
+                            playing = playing == "hello",
+                            recording = recordingTarget == "hello",
+                            recorder = recorder,
+                            recordHint = "A beep is added automatically after your voice.",
+                            shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 4.dp),
+                            onPlay = { play("hello") },
+                            onRecord = { startRecording("hello") },
+                            onStopSave = ::stopAndSave,
+                            onCancelRecord = ::cancelRecording,
+                            onUsePhoneVoice = { revertToPhoneVoice(Greeting.Kind.Hello) },
+                        )
+                        PromptLine(
+                            title = "After their message",
+                            words = if (thanksRecorded) "Your voice · ${formatSeconds(Greeting.recordedDurationMs(context, Greeting.Kind.Thanks))}" else thanks,
+                            recorded = thanksRecorded,
+                            playing = playing == "thanks",
+                            recording = recordingTarget == "thanks",
+                            recorder = recorder,
+                            recordHint = "Played after they finish leaving a message.",
+                            shape = RoundedCornerShape(4.dp),
+                            onPlay = { play("thanks") },
+                            onRecord = { startRecording("thanks") },
+                            onStopSave = ::stopAndSave,
+                            onCancelRecord = ::cancelRecording,
+                            onUsePhoneVoice = { revertToPhoneVoice(Greeting.Kind.Thanks) },
+                        )
+                        PromptLine(
+                            title = "Tap & Talk",
+                            words = if (meetingRecorded) "Your voice · ${formatSeconds(Greeting.recordedDurationMs(context, Greeting.Kind.Meeting))}" else meeting,
+                            recorded = meetingRecorded,
+                            playing = playing == "meeting",
+                            recording = recordingTarget == "meeting",
+                            recorder = recorder,
+                            recordHint = "Tip: let them know you can't talk right now and are replying by text.",
+                            shape = RoundedCornerShape(4.dp, 4.dp, 18.dp, 18.dp),
+                            onPlay = { play("meeting") },
+                            onRecord = { startRecording("meeting") },
+                            onStopSave = ::stopAndSave,
+                            onCancelRecord = ::cancelRecording,
+                            onUsePhoneVoice = { revertToPhoneVoice(Greeting.Kind.Meeting) },
+                        )
+
                         FilledTonalButton(
                             onClick = { play("call") },
+                            enabled = recordingTarget == null,
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
                         ) {
                             Icon(if (playing == "call") Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null)
                             Spacer(Modifier.width(8.dp))
                             Text(if (playing == "call") "Stop" else "Hear a whole call")
+                        }
+
+                        // Expandable optional voice recording for Tap & Talk quick replies
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) {
+                                    haptics.play(SettingsHaptic.Tap)
+                                    showQuickReplies = !showQuickReplies
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Mic, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (recordedQuickCount > 0) {
+                                    "Tap & Talk quick replies ($recordedQuickCount/${quickReplies.size} in your voice)"
+                                } else {
+                                    "Record quick replies in your voice"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = scheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                if (showQuickReplies) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = showQuickReplies,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                quickReplies.forEachIndexed { index, reply ->
+                                    val target = "reply:${reply.id}"
+                                    val isRec = remember(refresh) { MeetingReplies.isRecorded(context, reply.id) }
+                                    val dur = remember(refresh) { MeetingReplies.recordedDurationMs(context, reply.id) }
+                                    val rowShape = when {
+                                        quickReplies.size == 1 -> RoundedCornerShape(16.dp)
+                                        index == 0 -> RoundedCornerShape(16.dp, 16.dp, 4.dp, 4.dp)
+                                        index == quickReplies.lastIndex -> RoundedCornerShape(4.dp, 4.dp, 16.dp, 16.dp)
+                                        else -> RoundedCornerShape(4.dp)
+                                    }
+                                    PromptLine(
+                                        title = reply.label,
+                                        words = if (isRec) "Your voice · ${formatSeconds(dur)}" else reply.spoken,
+                                        recorded = isRec,
+                                        playing = playing == target,
+                                        canPlay = isRec,
+                                        recording = recordingTarget == target,
+                                        recorder = recorder,
+                                        recordHint = "Say: \"${reply.spoken}\"",
+                                        shape = rowShape,
+                                        onPlay = { play(target) },
+                                        onRecord = { startRecording(target) },
+                                        onStopSave = ::stopAndSave,
+                                        onCancelRecord = ::cancelRecording,
+                                        onUsePhoneVoice = {
+                                            playJob?.cancel()
+                                            playing = null
+                                            scope.launch {
+                                                MeetingReplies.clearRecording(context, reply.id)
+                                                feedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                                                refresh++
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -207,22 +489,171 @@ internal fun CallerHears(position: CardPosition = CardPosition.SINGLE) {
 }
 
 @Composable
-private fun Line(title: String, words: String, playing: Boolean, shape: RoundedCornerShape, onPlay: () -> Unit) {
+private fun PromptLine(
+    title: String,
+    words: String,
+    recorded: Boolean,
+    playing: Boolean,
+    recording: Boolean,
+    recorder: VoiceRecorder?,
+    recordHint: String,
+    shape: RoundedCornerShape,
+    onPlay: () -> Unit,
+    onRecord: () -> Unit,
+    onStopSave: () -> Unit,
+    onCancelRecord: () -> Unit,
+    onUsePhoneVoice: () -> Unit,
+    canPlay: Boolean = true,
+) {
     val scheme = MaterialTheme.colorScheme
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(scheme.surfaceContainerHigh)
+            .background(if (recording) scheme.errorContainer.copy(alpha = 0.28f) else scheme.surfaceContainerHigh)
             .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = scheme.primary)
-            Text(words, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+                    if (recorded) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Your voice",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(scheme.secondaryContainer)
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Text(words, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+            }
+            if (!recording) {
+                if (recorded) {
+                    IconButton(onClick = onUsePhoneVoice) {
+                        Icon(
+                            Icons.Rounded.Replay,
+                            contentDescription = "Use phone voice",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = onRecord) {
+                    Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = if (recorded) "Re-record voice" else "Record your voice",
+                        tint = if (recorded) scheme.primary else scheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (canPlay) {
+                    IconButton(onClick = onPlay) {
+                        Icon(if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, if (playing) "Stop" else "Hear it")
+                    }
+                }
+            }
         }
-        IconButton(onClick = onPlay) {
-            Icon(if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, if (playing) "Stop" else "Hear it")
+
+        AnimatedVisibility(
+            visible = recording && recorder != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            if (recorder != null) {
+                InlineVoiceRecorder(
+                    recorder = recorder,
+                    hint = recordHint,
+                    onCancel = onCancelRecord,
+                    onSave = onStopSave,
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun InlineVoiceRecorder(
+    recorder: VoiceRecorder,
+    hint: String,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val level by recorder.level.collectAsState()
+    val elapsedMs by recorder.elapsedMs.collectAsState()
+    val pulse by rememberInfiniteTransition(label = "rec-dot").animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "rec-dot-alpha",
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, end = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(10.dp)
+                    .graphicsLayer { alpha = pulse }
+                    .clip(CircleShape)
+                    .background(Color(0xFFD93025)),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Recording · ${formatSeconds(elapsedMs)}",
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurface,
+            )
+            Spacer(Modifier.weight(1f))
+            // Live loudness bars reacting directly to the mic level
+            Row(
+                Modifier.height(22.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val weights = remember { listOf(0.45f, 0.72f, 1f, 0.86f, 0.62f, 0.92f, 0.52f) }
+                weights.forEach { w ->
+                    val frac = (0.18f + 0.82f * level * w).coerceIn(0.18f, 1f)
+                    Box(
+                        Modifier
+                            .width(4.dp)
+                            .fillMaxHeight(frac)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(scheme.primary),
+                    )
+                }
+            }
+        }
+        Text(
+            hint,
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            Spacer(Modifier.width(6.dp))
+            FilledTonalButton(onClick = onSave) {
+                Icon(Icons.Rounded.Stop, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Stop & save")
+            }
+        }
+    }
+}
+
+private fun formatSeconds(ms: Long): String {
+    val s = ((ms + 500L) / 1_000L).coerceAtLeast(1L)
+    return if (s >= 60L) "%d:%02d".format(s / 60L, s % 60L) else "${s}s"
 }

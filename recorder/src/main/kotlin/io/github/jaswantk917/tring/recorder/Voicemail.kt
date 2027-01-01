@@ -17,9 +17,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** What a caller said, screened or let ring, kept like a recording, with a note saying who and what. */
+/** What a caller said, screened, let ring, or handled in Meeting mode — kept with a note saying who and what. */
 object Voicemail {
-    fun save(context: Context, who: String, number: String, saved: Boolean, pcm: ByteArray, words: String) {
+    fun save(
+        context: Context,
+        who: String,
+        number: String,
+        saved: Boolean,
+        pcm: ByteArray,
+        words: String,
+        lines: List<Line>? = null,
+        meeting: Boolean = false,
+    ) {
         val resolver = context.contentResolver
         val stamp = SimpleDateFormat("d MMM, h.mm a", Locale.getDefault()).format(Date())
         val values = ContentValues().apply {
@@ -29,10 +38,11 @@ object Voicemail {
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return
+        val audioBytes = if (pcm.isNotEmpty()) pcm else Pcm.bytes(Pcm.silence(400))
         val wrote = try {
             resolver.openFileDescriptor(uri, "w")?.use { file ->
                 val encoder = Capture.Encoder(file.fileDescriptor)
-                val samples = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val samples = ByteBuffer.wrap(audioBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                 val frame = ShortArray(Mixdown.FRAME)
                 while (samples.hasRemaining()) {
                     frame.fill(0)
@@ -54,14 +64,19 @@ object Voicemail {
         Callers.remember(context, id, number, saved)
         Notes(context).apply {
             // no words: the transcriber has another go at the sound when the app opens
-            if (words.isNotBlank()) saveTranscript(id, listOf(Line(null, 0, words)))
+            val structured = lines?.takeIf { it.isNotEmpty() }
+            when {
+                structured != null -> saveTranscript(id, structured)
+                words.isNotBlank() -> saveTranscript(id, listOf(Line(null, 0, words)))
+            }
             markMessage(id)
         }
         RecordingsProvider.changed(context)
-        notify(context, id, who, words)
+        val preview = lines?.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.text } ?: words
+        notify(context, id, who, preview, meeting)
     }
 
-    private fun notify(context: Context, id: Long, who: String, words: String) {
+    private fun notify(context: Context, id: Long, who: String, words: String, meeting: Boolean) {
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Messages from callers", NotificationManager.IMPORTANCE_DEFAULT))
@@ -71,11 +86,12 @@ object Voicemail {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val title = if (meeting) "Tap & Talk with $who" else "Message from $who"
         manager.notify(
             id.hashCode(),
             Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Message from $who")
+                .setContentTitle(title)
                 .setContentText(words.ifBlank { "Tap to listen" })
                 .setStyle(Notification.BigTextStyle().bigText(words.ifBlank { "Tap to listen" }))
                 .setContentIntent(open)

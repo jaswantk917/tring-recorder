@@ -427,6 +427,8 @@ private fun RecordingList(
     val context = LocalContext.current
     val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
     val shell by Shell.status.collectAsState()
+    val liveCall by Screening.live.collectAsState()
+    val activeLive = liveCall?.takeIf { it.stage != Screening.Stage.Ended && it.stage != Screening.Stage.Connected }
     val screening = remember(shell, recordings, inspecting) { !inspecting && Screening.isOn(context) && Screening.canRun(context) }
     val density = LocalDensity.current
     var headerHeight by remember { mutableStateOf(120.dp) }
@@ -498,6 +500,14 @@ private fun RecordingList(
                 .edgeBlur(top = { headerHeight - with(density) { collapse.toDp() } }, bottom = bars.calculateBottomPadding() + 24.dp),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = headerHeight + 8.dp, bottom = bars.calculateBottomPadding() + 40.dp),
         ) {
+            if (activeLive != null) {
+                item(key = "live-call") {
+                    LiveCallReturnBanner(
+                        live = activeLive,
+                        onReturn = { Screening.reopen(context) },
+                    )
+                }
+            }
             if (!recordings.isNullOrEmpty()) {
                 item(key = "search-filters") {
                     SearchAndFilters(
@@ -1732,6 +1742,64 @@ private fun spokenLength(ms: Long): String {
 private const val LATELY_OPEN = "lately_full"
 internal const val TAG_RECORDINGS_LIST = "recordings-list"
 internal const val TAG_SEARCH_INPUT = "search-input"
+
+@Composable
+private fun LiveCallReturnBanner(
+    live: Screening.Live,
+    onReturn: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val stageLabel = when (live.stage) {
+        Screening.Stage.Meeting -> "Tap & Talk live"
+        Screening.Stage.Message -> "Taking a message"
+        else -> "Call screening live"
+    }
+    Surface(
+        onClick = onReturn,
+        shape = RoundedCornerShape(22.dp),
+        color = scheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp).clip(CircleShape).background(scheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = scheme.onPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "$stageLabel · ${live.who}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "Tap to return to the live call",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1,
+                )
+            }
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = "Return",
+                tint = scheme.onPrimaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
 
 /** someone's card in Tring, from one of their recordings */
 private fun openCard(context: Context, contactId: Long) {

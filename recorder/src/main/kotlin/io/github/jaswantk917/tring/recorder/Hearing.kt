@@ -19,7 +19,7 @@ import android.util.Log
  */
 class Hearing(
     private val context: Context,
-    private val keepAlive: Boolean = false,
+    @Volatile var keepAlive: Boolean = false,
     private val onWords: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -41,7 +41,7 @@ class Hearing(
     }
 
     private fun startOnMain() {
-        if (!open) return
+        if (!open || recognizer != null) return
         recognizer = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }
             .onFailure { Log.w(TAG, "couldn't create on-device recognizer", it) }
             .getOrNull() ?: return

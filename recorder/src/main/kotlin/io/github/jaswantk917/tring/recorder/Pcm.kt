@@ -70,5 +70,97 @@ object Pcm {
         return out.array()
     }
 
+    fun durationMs(byteCount: Long): Long = if (byteCount <= 0L) 0L else (byteCount / 2L) * 1_000L / RATE
+
+    /**
+     * Cleans a microphone recording for the phone line: removes low-frequency handling rumble,
+     * trims leading/trailing silence (keeping a short natural pad), normalizes speech loudness so
+     * callers hear it clearly over PSTN, and applies soft limiting + click-free edge fades.
+     * Returns an empty array if no usable speech was captured.
+     */
+    fun trimAndNormalize(samples: ShortArray): ShortArray {
+        if (samples.size < MIN_SPEECH_SAMPLES) return ShortArray(0)
+        // 1-pole high-pass (~80 Hz) removes DC offset and handheld mic thumps
+        val a = 1f / (1f + 2f * PI.toFloat() * 80f / RATE)
+        val clean = FloatArray(samples.size)
+        var prevIn = 0f
+        var prevOut = 0f
+        for (i in samples.indices) {
+            val x = samples[i] / 32768f
+            prevOut = a * (prevOut + x - prevIn)
+            prevIn = x
+            clean[i] = prevOut
+        }
+
+        val frameSize = RATE / 50 // 20 ms
+        val frameCount = clean.size / frameSize
+        if (frameCount == 0) return ShortArray(0)
+        val frameRms = FloatArray(frameCount)
+        var peakRms = 0f
+        for (f in 0 until frameCount) {
+            var sum = 0f
+            val base = f * frameSize
+            for (i in 0 until frameSize) {
+                val v = clean[base + i]
+                sum += v * v
+            }
+            val rms = kotlin.math.sqrt(sum / frameSize)
+            frameRms[f] = rms
+            if (rms > peakRms) peakRms = rms
+        }
+        if (peakRms < MIN_VOICE_RMS) return ShortArray(0)
+
+        val threshold = maxOf(MIN_VOICE_RMS * 0.7f, peakRms * 0.08f)
+        val firstFrame = frameRms.indexOfFirst { it >= threshold }
+        val lastFrame = frameRms.indexOfLast { it >= threshold }
+        if (firstFrame < 0 || lastFrame < firstFrame) return ShortArray(0)
+
+        val speechFrames = lastFrame - firstFrame + 1
+        if (speechFrames * frameSize < MIN_SPEECH_SAMPLES) return ShortArray(0)
+
+        val padSamples = RATE * TRIM_PAD_MS / 1_000
+        val start = (firstFrame * frameSize - padSamples).coerceAtLeast(0)
+        val end = ((lastFrame + 1) * frameSize + padSamples).coerceAtMost(clean.size)
+        val length = end - start
+
+        // Level by active frames only so pauses don't drag loudness up or down
+        var activeSqSum = 0.0
+        var activeCount = 0
+        for (f in firstFrame..lastFrame) {
+            if (frameRms[f] >= threshold) {
+                activeSqSum += frameRms[f] * frameRms[f]
+                activeCount++
+            }
+        }
+        val activeRms = if (activeCount > 0) kotlin.math.sqrt(activeSqSum / activeCount).toFloat() else peakRms
+        val gain = (TARGET_VOICE_RMS / activeRms.coerceAtLeast(1e-4f)).coerceIn(0.4f, MAX_VOICE_GAIN)
+        val fadeSamples = (RATE * EDGE_FADE_MS / 1_000).coerceAtMost(length / 4)
+
+        return ShortArray(length) { idx ->
+            var v = clean[start + idx] * gain
+            // Soft knee limiter above 0.82 so peaks never harshly clip on cellular codecs
+            val absV = kotlin.math.abs(v)
+            if (absV > LIMIT_KNEE) {
+                val excess = absV - LIMIT_KNEE
+                val limited = LIMIT_KNEE + (LIMIT_CEIL - LIMIT_KNEE) * (excess / (excess + (LIMIT_CEIL - LIMIT_KNEE)))
+                v = if (v >= 0f) limited else -limited
+            }
+            if (fadeSamples > 0) {
+                val fadeIn = if (idx < fadeSamples) idx.toFloat() / fadeSamples else 1f
+                val fadeOut = if (idx >= length - fadeSamples) (length - 1 - idx).toFloat() / fadeSamples else 1f
+                v *= minOf(fadeIn, fadeOut)
+            }
+            (v.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+        }
+    }
+
     private const val BEEP_LEVEL = 8_000
+    private const val MIN_SPEECH_SAMPLES = RATE * 300 / 1_000
+    private const val TRIM_PAD_MS = 120
+    private const val EDGE_FADE_MS = 12
+    private const val MIN_VOICE_RMS = 0.012f
+    private const val TARGET_VOICE_RMS = 0.18f
+    private const val MAX_VOICE_GAIN = 8f
+    private const val LIMIT_KNEE = 0.82f
+    private const val LIMIT_CEIL = 0.94f
 }
