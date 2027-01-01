@@ -11,6 +11,7 @@ class ScreenService : InCallService() {
     }
 
     override fun onDestroy() {
+        ScreenNotification.clear(this)
         if (current === this) current = null
         super.onDestroy()
     }
@@ -19,7 +20,10 @@ class ScreenService : InCallService() {
 
     override fun onCallRemoved(call: Call) {
         Screening.removed(call)
-        if (calls.isEmpty()) CallAssist.stop(this)
+        if (calls.isEmpty()) {
+            ScreenNotification.clear(this)
+            CallAssist.stop(this)
+        }
     }
 
     companion object {

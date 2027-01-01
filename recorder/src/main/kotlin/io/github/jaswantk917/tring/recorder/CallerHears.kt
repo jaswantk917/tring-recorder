@@ -296,7 +296,7 @@ internal fun CallerHears(
                         OutlinedTextField(
                             newMeeting,
                             { newMeeting = it; failed = false },
-                            label = { Text("Meeting mode opener") },
+                            label = { Text("Tap & Talk opener") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (failed) {
@@ -378,13 +378,13 @@ internal fun CallerHears(
                             onUsePhoneVoice = { revertToPhoneVoice(Greeting.Kind.Thanks) },
                         )
                         PromptLine(
-                            title = "Meeting mode",
+                            title = "Tap & Talk",
                             words = if (meetingRecorded) "Your voice · ${formatSeconds(Greeting.recordedDurationMs(context, Greeting.Kind.Meeting))}" else meeting,
                             recorded = meetingRecorded,
                             playing = playing == "meeting",
                             recording = recordingTarget == "meeting",
                             recorder = recorder,
-                            recordHint = "Tip: let them know you're in a meeting and reading as text.",
+                            recordHint = "Tip: let them know you can't talk right now and are replying by text.",
                             shape = RoundedCornerShape(4.dp, 4.dp, 18.dp, 18.dp),
                             onPlay = { play("meeting") },
                             onRecord = { startRecording("meeting") },
@@ -403,7 +403,7 @@ internal fun CallerHears(
                             Text(if (playing == "call") "Stop" else "Hear a whole call")
                         }
 
-                        // Expandable optional voice recording for Meeting quick replies
+                        // Expandable optional voice recording for Tap & Talk quick replies
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -420,7 +420,7 @@ internal fun CallerHears(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (recordedQuickCount > 0) {
-                                    "Meeting quick replies ($recordedQuickCount/${quickReplies.size} in your voice)"
+                                    "Tap & Talk quick replies ($recordedQuickCount/${quickReplies.size} in your voice)"
                                 } else {
                                     "Record quick replies in your voice"
                                 },

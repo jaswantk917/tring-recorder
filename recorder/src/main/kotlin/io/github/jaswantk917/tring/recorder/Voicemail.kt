@@ -86,7 +86,7 @@ object Voicemail {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = if (meeting) "Meeting call with $who" else "Message from $who"
+        val title = if (meeting) "Tap & Talk with $who" else "Message from $who"
         manager.notify(
             id.hashCode(),
             Notification.Builder(context, CHANNEL)

@@ -129,4 +129,82 @@ class MeetingChatTest {
         assertEquals(0L, Pcm.durationMs(0))
         assertEquals(2_000L, Pcm.durationMs(Pcm.RATE * 2L * 2L))
     }
+
+    @Test
+    fun `reply gate allows one speaking plus one pending reply and rejects a third until promoted`() {
+        val gate = ReplyGate<String>()
+        assertFalse(gate.isFull)
+
+        val (r1, item1) = gate.submit { queued ->
+            assertFalse(queued)
+            "first"
+        }
+        assertEquals(ReplyGate.Result.StartNow, r1)
+        assertEquals("first", item1)
+        assertTrue(gate.hasActive)
+        assertFalse(gate.hasPending)
+        assertFalse(gate.isFull)
+
+        val (r2, item2) = gate.submit { queued ->
+            assertTrue(queued)
+            "second"
+        }
+        assertEquals(ReplyGate.Result.QueuedNext, r2)
+        assertEquals("second", item2)
+        assertTrue(gate.hasActive)
+        assertTrue(gate.hasPending)
+        assertTrue(gate.isFull)
+
+        var thirdCreated = false
+        val (r3, item3) = gate.submit {
+            thirdCreated = true
+            "third"
+        }
+        assertEquals(ReplyGate.Result.Full, r3)
+        assertEquals(null, item3)
+        assertFalse(thirdCreated)
+        assertTrue(gate.isFull)
+
+        val promoted = gate.completeActive()
+        assertEquals("second", promoted)
+        assertTrue(gate.hasActive)
+        assertFalse(gate.hasPending)
+        assertFalse(gate.isFull)
+
+        val (r4, item4) = gate.submit { queued ->
+            assertTrue(queued)
+            "third"
+        }
+        assertEquals(ReplyGate.Result.QueuedNext, r4)
+        assertEquals("third", item4)
+        assertTrue(gate.isFull)
+
+        assertEquals("third", gate.completeActive())
+        assertFalse(gate.isFull)
+        assertEquals(null, gate.completeActive())
+        assertFalse(gate.hasActive)
+        assertFalse(gate.hasPending)
+    }
+
+    @Test
+    fun `reply gate clear resets active and pending slots`() {
+        val gate = ReplyGate<String>()
+        gate.submit { "a" }
+        gate.submit { "b" }
+        assertTrue(gate.isFull)
+
+        gate.clear()
+        assertFalse(gate.isFull)
+        assertFalse(gate.hasActive)
+        assertFalse(gate.hasPending)
+        assertEquals(ReplyGate.Result.StartNow, gate.submit { "c" }.first)
+    }
+
+    @Test
+    fun `screen notification subtitles reflect Tap & Talk and screening stages`() {
+        val tapTalk = Screening.Live(who = "Swiggy", stage = Screening.Stage.Meeting, meetingSession = true)
+        assertTrue(ScreenNotification.subtitleFor(tapTalk).contains("Tap & Talk"))
+        val message = Screening.Live(who = "Mom", stage = Screening.Stage.Message)
+        assertTrue(ScreenNotification.subtitleFor(message).contains("Tap to return"))
+    }
 }

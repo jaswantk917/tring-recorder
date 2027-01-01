@@ -2,11 +2,11 @@ package io.github.jaswantk917.tring.recorder
 
 /**
  * Pure state machine that turns a continuous downlink speech-recognition stream plus interleaved
- * user replies into a clean chat timeline for Meeting mode (and for live replies during screening
+ * user replies into a clean chat timeline for Tap & Talk (and for live replies during screening
  * or voicemail).
  */
 class MeetingTranscript {
-    enum class ReplyState { Preparing, Speaking, Spoken, Failed }
+    enum class ReplyState { Queued, Preparing, Speaking, Spoken, Failed }
 
     sealed class Entry {
         abstract val id: Long
@@ -56,7 +56,12 @@ class MeetingTranscript {
 
     /** Finalizes any in-progress caller turn and appends a new outgoing spoken reply. */
     @Synchronized
-    fun addReply(text: String, elapsedMs: Int, recordedVoice: Boolean = false): Pair<Long, List<Entry>> {
+    fun addReply(
+        text: String,
+        elapsedMs: Int,
+        recordedVoice: Boolean = false,
+        initialState: ReplyState = ReplyState.Preparing,
+    ): Pair<Long, List<Entry>> {
         val clean = text.trim()
         val last = entries.lastOrNull()
         if (last is Entry.Caller && last.live) {
@@ -68,7 +73,7 @@ class MeetingTranscript {
             id = id,
             atMs = elapsedMs.coerceAtLeast(0),
             text = clean,
-            state = ReplyState.Preparing,
+            state = initialState,
             recordedVoice = recordedVoice,
         )
         return id to entries.toList()
@@ -104,5 +109,62 @@ class MeetingTranscript {
             is Entry.Caller -> Line(them = true, atMs = entry.atMs, text = clean)
             is Entry.You -> Line(them = false, atMs = entry.atMs, text = "You: $clean")
         }
+    }
+}
+
+/**
+ * Bounded 1-active + 1-pending reply gate: at most one reply is currently preparing/speaking
+ * and at most one additional reply may wait in the queue behind it.
+ */
+internal class ReplyGate<T> {
+    enum class Result { StartNow, QueuedNext, Full }
+
+    private var active: T? = null
+    private var pending: T? = null
+
+    @get:Synchronized
+    val isFull: Boolean
+        get() = active != null && pending != null
+
+    @get:Synchronized
+    val hasActive: Boolean
+        get() = active != null
+
+    @get:Synchronized
+    val hasPending: Boolean
+        get() = pending != null
+
+    /**
+     * Atomically checks capacity and registers [item] (constructed via [create]) so the caller
+     * knows whether it starts immediately ([Result.StartNow]) or sits queued ([Result.QueuedNext]).
+     */
+    @Synchronized
+    fun submit(create: (queued: Boolean) -> T): Pair<Result, T?> = when {
+        active == null -> {
+            val item = create(false)
+            active = item
+            Result.StartNow to item
+        }
+        pending == null -> {
+            val item = create(true)
+            pending = item
+            Result.QueuedNext to item
+        }
+        else -> Result.Full to null
+    }
+
+    /** Marks the active item finished and promotes any single pending item to active. */
+    @Synchronized
+    fun completeActive(): T? {
+        val next = pending
+        active = next
+        pending = null
+        return next
+    }
+
+    @Synchronized
+    fun clear() {
+        active = null
+        pending = null
     }
 }

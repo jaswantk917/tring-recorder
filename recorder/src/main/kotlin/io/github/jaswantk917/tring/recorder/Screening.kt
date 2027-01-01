@@ -22,7 +22,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,7 +44,7 @@ import kotlin.math.abs
 
 /**
  * One handled call in `AUDIO_PROCESSING`: automatic call screening, automatic or manual voicemail,
- * and interactive Meeting mode (live read-only transcript + spoken replies into the call line).
+ * and interactive Tap & Talk (live read-only transcript + spoken replies into the call line).
  * Every failure leaves the call ringing safely.
  */
 object Screening {
@@ -62,6 +61,8 @@ object Screening {
         val voiceLang: MeetingSpeaker.VoiceLang = MeetingSpeaker.VoiceLang.Auto,
         val canReply: Boolean = false,
         val meetingSession: Boolean = false,
+        /** True when 1 reply is speaking/preparing and 1 more is already queued up next. */
+        val replyQueueFull: Boolean = false,
     )
 
     private data class QueuedReply(
@@ -82,8 +83,9 @@ object Screening {
         val callContext: MeetingReplies.CallContext = MeetingReplies.CallContext.General,
     ) {
         val startedAt = SystemClock.elapsedRealtime()
+        val startedWallMs = System.currentTimeMillis()
         val transcript = MeetingTranscript()
-        val replyQueue = Channel<QueuedReply>(Channel.UNLIMITED)
+        val replyGate = ReplyGate<QueuedReply>()
         var hearing: Hearing? = null
         var speaker: MeetingSpeaker? = null
         var job: Job? = null
@@ -120,7 +122,10 @@ object Screening {
             val now = active?.takeIf { it.call == call } ?: return
             when (state) {
                 AUDIO_PROCESSING -> started(now)
-                SIMULATED_RINGING -> _live.update { it?.copy(stage = Stage.Ringing, canReply = false) }
+                SIMULATED_RINGING -> {
+                    _live.update { it?.copy(stage = Stage.Ringing, canReply = false, replyQueueFull = false) }
+                    refreshNotification(now)
+                }
                 Call.STATE_ACTIVE -> connected(now)
                 Call.STATE_DISCONNECTED -> ended(now)
             }
@@ -339,6 +344,32 @@ object Screening {
         false
     }
 
+    fun isActive(): Boolean {
+        val stage = _live.value?.stage ?: return false
+        return stage != Stage.Ended && stage != Stage.Connected
+    }
+
+    /** Brings the live Tap & Talk / screening screen back to the foreground after Back or Home. */
+    fun reopen(context: Context): Boolean {
+        if (!isActive()) return false
+        val intent = Intent(context, ScreenActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        val launcher = ScreenService.current ?: context
+        return runCatching {
+            launcher.startActivity(intent)
+            true
+        }.onFailure { Log.w(TAG, "couldn't reopen ScreenActivity", it) }.getOrDefault(false)
+    }
+
+    private fun refreshNotification(a: Active) {
+        val current = _live.value ?: return
+        if (current.stage == Stage.Connected || current.stage == Stage.Ended) {
+            ScreenNotification.clear(a.service)
+        } else {
+            ScreenNotification.show(a.service, current, a.startedWallMs)
+        }
+    }
+
     private fun started(a: Active) {
         main.removeCallbacks(notEntered)
         val wakeMs = if (a.meeting) MEETING_WAKE_MS else WAKE_MS
@@ -374,7 +405,8 @@ object Screening {
                 canReply = true,
             )
         }
-        a.service.startActivity(Intent(a.service, ScreenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        refreshNotification(a)
+        reopen(a.service)
         val hearing = Hearing(a.service, keepAlive = a.meeting) { words ->
             a.lastWordAt = SystemClock.elapsedRealtime()
             val elapsed = (a.lastWordAt - a.startedAt).toInt().coerceAtLeast(0)
@@ -418,12 +450,14 @@ object Screening {
         if (active !== a) return
         a.hearing?.start()
         _live.update { it?.copy(stage = Stage.Meeting, reason = null, canReply = true, meetingSession = true) }
+        refreshNotification(a)
     }
 
     private suspend fun listenThenDecide(a: Active, greetingMs: Long) {
         delay(greetingMs + LINE_SETTLE_MS)
         if (active !== a || a.meeting) return
         _live.update { it?.copy(stage = Stage.Listening, canReply = true) }
+        refreshNotification(a)
         a.hearing?.start()
         val began = SystemClock.elapsedRealtime()
         a.lastWordAt = began
@@ -435,6 +469,7 @@ object Screening {
         }
         if (active !== a || a.meeting) return
         _live.update { it?.copy(stage = Stage.Deciding) }
+        refreshNotification(a)
         val verdict = Importance.decide(_live.value?.words.orEmpty(), situation(a.service), summarizer)
         if (active !== a || a.pickedUp || a.meeting) return
         if (verdict.ring) ringBack(a, verdict.reason) else takeMessage(a, verdict.reason)
@@ -450,6 +485,7 @@ object Screening {
 
     private suspend fun takeMessage(a: Active, reason: String, voicemail: Boolean = false) {
         _live.update { it?.copy(stage = Stage.Message, reason = reason, canReply = true) }
+        refreshNotification(a)
         val began = SystemClock.elapsedRealtime()
         a.lastWordAt = began
         while (active === a && !a.meeting) {
@@ -465,25 +501,56 @@ object Screening {
     }
 
     /**
-     * Speaks a typed or 1-tap reply directly into the active call line. Works in Meeting mode,
+     * Speaks a typed or 1-tap reply directly into the active call line. Works in Tap & Talk,
      * and also lets you interject during live Call Screening or Voicemail (promoting the call
-     * cleanly into interactive Meeting mode so voicemail won't auto-hangup).
+     * cleanly into interactive Tap & Talk so voicemail won't auto-hangup).
+     * Allows at most 1 reply currently speaking plus 1 pending reply queued up next.
+     * Returns true if accepted, or false if the pending slot is already occupied or the call ended.
      */
-    fun reply(text: String, quickReplyId: String? = null) {
+    fun reply(text: String, quickReplyId: String? = null): Boolean {
         val clean = text.trim()
-        if (clean.isEmpty()) return
-        val a = active ?: return
-        if (a.pickedUp || !a.call.isAudioProcessing()) return
-
-        if (!a.meeting) promoteToMeeting(a)
-        runCatching { Shell.service?.renewGuard(MEETING_GUARD_MS) }
-        ensureMeetingSpeaker(a)
+        if (clean.isEmpty()) return false
+        val a = active ?: return false
+        if (a.pickedUp || !a.call.isAudioProcessing()) return false
 
         val elapsed = (SystemClock.elapsedRealtime() - a.startedAt).toInt().coerceAtLeast(0)
         val recordedNow = quickReplyId != null && MeetingReplies.isRecorded(a.service, quickReplyId)
-        val (entryId, entries) = a.transcript.addReply(clean, elapsed, recordedVoice = recordedNow)
-        _live.update { it?.copy(stage = Stage.Meeting, entries = entries, reason = null, canReply = true, meetingSession = true) }
-        a.replyQueue.trySend(QueuedReply(entryId = entryId, text = clean, quickReplyId = quickReplyId, lang = a.voiceLang))
+
+        var addedEntries: List<MeetingTranscript.Entry>? = null
+        val (gateResult, submitted) = a.replyGate.submit { queued ->
+            val initialState = if (queued) MeetingTranscript.ReplyState.Queued else MeetingTranscript.ReplyState.Preparing
+            val (entryId, entries) = a.transcript.addReply(
+                text = clean,
+                elapsedMs = elapsed,
+                recordedVoice = recordedNow,
+                initialState = initialState,
+            )
+            addedEntries = entries
+            QueuedReply(entryId = entryId, text = clean, quickReplyId = quickReplyId, lang = a.voiceLang)
+        }
+        if (gateResult == ReplyGate.Result.Full || submitted == null) return false
+
+        val promoted = !a.meeting
+        if (promoted) promoteToMeeting(a)
+        runCatching { Shell.service?.renewGuard(MEETING_GUARD_MS) }
+        ensureMeetingSpeaker(a)
+
+        val entries = addedEntries ?: a.transcript.snapshot()
+        _live.update {
+            it?.copy(
+                stage = Stage.Meeting,
+                entries = entries,
+                reason = null,
+                canReply = true,
+                meetingSession = true,
+                replyQueueFull = a.replyGate.isFull,
+            )
+        }
+        if (promoted) refreshNotification(a)
+        if (gateResult == ReplyGate.Result.StartNow) {
+            startReplyWorker(a, submitted)
+        }
+        return true
     }
 
     fun cycleVoiceLang() {
@@ -514,36 +581,56 @@ object Screening {
             a.speaker = speaker
             a.prewarmJob = scope.launch(Dispatchers.IO) { speaker.prewarm(a.callContext) }
         }
-        if (a.replyWorker == null) {
-            a.replyWorker = scope.launch {
-                for (task in a.replyQueue) {
-                    if (active !== a || a.pickedUp || !a.call.isAudioProcessing()) break
+    }
+
+    private fun startReplyWorker(a: Active, first: QueuedReply) {
+        a.replyWorker?.cancel()
+        a.replyWorker = scope.launch {
+            var current: QueuedReply? = first
+            try {
+                while (current != null && active === a && !a.pickedUp && a.call.isAudioProcessing()) {
+                    val task = current
+                    val preparing = a.transcript.updateReply(task.entryId, MeetingTranscript.ReplyState.Preparing)
+                    _live.update { it?.copy(entries = preparing, replyQueueFull = a.replyGate.isFull) }
+
                     val clip = a.speaker?.prepare(task.text, task.quickReplyId, task.lang)
                     if (active !== a || a.pickedUp || !a.call.isAudioProcessing()) break
                     if (clip == null || clip.pcm.isEmpty()) {
                         val failed = a.transcript.updateReply(task.entryId, MeetingTranscript.ReplyState.Failed)
-                        _live.update { it?.copy(entries = failed) }
+                        val next = a.replyGate.completeActive()
+                        _live.update { it?.copy(entries = failed, replyQueueFull = a.replyGate.isFull) }
+                        current = next
                         continue
                     }
+
                     val speaking = a.transcript.updateReply(
                         task.entryId,
                         MeetingTranscript.ReplyState.Speaking,
                         recordedVoice = clip.recordedVoice,
                     )
-                    _live.update { it?.copy(entries = speaking) }
+                    _live.update { it?.copy(entries = speaking, replyQueueFull = a.replyGate.isFull) }
+
                     val sent = sendPcmToCall(a.service, task.entryId, clip.pcm)
+                    if (active !== a || a.pickedUp || !a.call.isAudioProcessing()) break
                     if (!sent) {
                         val failed = a.transcript.updateReply(task.entryId, MeetingTranscript.ReplyState.Failed)
-                        _live.update { it?.copy(entries = failed) }
+                        val next = a.replyGate.completeActive()
+                        _live.update { it?.copy(entries = failed, replyQueueFull = a.replyGate.isFull) }
+                        current = next
                         continue
                     }
+
                     val playMs = (clip.pcm.size / BYTES_PER_MS).coerceAtLeast(200L)
                     delay(playMs)
-                    if (active === a) {
-                        val spoken = a.transcript.updateReply(task.entryId, MeetingTranscript.ReplyState.Spoken)
-                        _live.update { it?.copy(entries = spoken) }
-                    }
+                    if (active !== a || a.pickedUp || !a.call.isAudioProcessing()) break
+                    val spoken = a.transcript.updateReply(task.entryId, MeetingTranscript.ReplyState.Spoken)
+                    val next = a.replyGate.completeActive()
+                    _live.update { it?.copy(entries = spoken, replyQueueFull = a.replyGate.isFull) }
+                    current = next
                 }
+            } finally {
+                if (current != null) a.replyGate.clear()
+                if (active === a) _live.update { it?.copy(replyQueueFull = a.replyGate.isFull) }
             }
         }
     }
@@ -568,7 +655,8 @@ object Screening {
     private fun ringBack(a: Active, reason: String) {
         a.job?.cancel()
         settle()
-        _live.update { it?.copy(stage = Stage.Ringing, reason = reason, canReply = false) }
+        _live.update { it?.copy(stage = Stage.Ringing, reason = reason, canReply = false, replyQueueFull = false) }
+        refreshNotification(a)
         leaveAudioProcessing(a.call, ring = true)
     }
 
@@ -577,8 +665,9 @@ object Screening {
         a.pickedUp = true
         a.job?.cancel()
         a.replyWorker?.cancel()
-        a.replyQueue.close()
+        a.replyGate.clear()
         settle()
+        ScreenNotification.clear(a.service)
         if (a.call.isAudioProcessing()) leaveAudioProcessing(a.call, ring = false) else a.call.answer(VideoProfile.STATE_AUDIO_ONLY)
     }
 
@@ -586,8 +675,9 @@ object Screening {
         val a = active ?: return
         a.job?.cancel()
         a.replyWorker?.cancel()
-        a.replyQueue.close()
+        a.replyGate.clear()
         settle()
+        ScreenNotification.clear(a.service)
         a.call.disconnect()
     }
 
@@ -608,12 +698,13 @@ object Screening {
         a.pickedUp = true
         a.job?.cancel()
         a.replyWorker?.cancel()
-        a.replyQueue.close()
+        a.replyGate.clear()
         settle()
+        ScreenNotification.clear(a.service)
         val spoke = a.hearing?.spoke == true || !_live.value?.words.isNullOrBlank()
         stopListening(a)
         if (spoke) lead = Lead(synchronized(a.heard) { a.heard.toByteArray() }, System.currentTimeMillis())
-        _live.update { it?.copy(stage = Stage.Connected, canReply = false) }
+        _live.update { it?.copy(stage = Stage.Connected, canReply = false, replyQueueFull = false) }
     }
 
     private fun stopListening(a: Active) {
@@ -622,7 +713,7 @@ object Screening {
         a.prewarmJob = null
         a.replyWorker?.cancel()
         a.replyWorker = null
-        a.replyQueue.close()
+        a.replyGate.clear()
         a.speaker?.close()
         a.speaker = null
         a.hearing?.stop()
@@ -636,6 +727,7 @@ object Screening {
         main.removeCallbacks(notEntered)
         a.job?.cancel()
         settle()
+        ScreenNotification.clear(a.service)
         val spoke = a.hearing?.spoke == true
         stopListening(a)
         a.call.unregisterCallback(callback)
@@ -653,7 +745,7 @@ object Screening {
             main.postDelayed({ if (lead === mine) lead = null }, LEAD_KEEP_MS)
             return
         }
-        _live.update { it?.copy(stage = Stage.Ended, saved = keep, canReply = false) }
+        _live.update { it?.copy(stage = Stage.Ended, saved = keep, canReply = false, replyQueueFull = false) }
         if (keep) {
             val sound = synchronized(a.heard) { a.heard.toByteArray() }
             val context = a.service.applicationContext

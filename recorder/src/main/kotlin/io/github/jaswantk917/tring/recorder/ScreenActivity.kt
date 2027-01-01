@@ -3,6 +3,7 @@ package io.github.jaswantk917.tring.recorder
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -99,7 +101,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Full-screen live call handler over the lock screen: Call Screening, Live Voicemail, and
- * interactive Meeting mode (read what the caller says + send spoken replies).
+ * interactive Tap & Talk (read what the caller says + send spoken replies).
  */
 class ScreenActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,6 +110,10 @@ class ScreenActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Back leaves the active call alive in its notification + Recents instead of closing the screen
+        onBackPressedDispatcher.addCallback(this) {
+            if (Screening.isActive()) moveTaskToBack(true) else finishAndRemoveTask()
+        }
         setContent {
             RecorderTheme {
                 val live by Screening.live.collectAsState()
@@ -144,10 +150,10 @@ private fun title(live: Screening.Live) = when (live.stage) {
     Screening.Stage.Deciding -> "Thinking it over"
     Screening.Stage.Ringing -> "This one's for you"
     Screening.Stage.Message -> "Taking a message"
-    Screening.Stage.Meeting -> "Meeting mode"
+    Screening.Stage.Meeting -> "Tap & Talk"
     Screening.Stage.Connected -> "Connected"
     Screening.Stage.Ended -> when {
-        live.saved && live.meetingSession -> "Meeting call saved"
+        live.saved && live.meetingSession -> "Tap & Talk call saved"
         live.saved -> "Message saved"
         else -> "Call ended"
     }
@@ -170,7 +176,7 @@ internal fun ScreenPage(
     onPickUp: () -> Unit,
     onHangUp: () -> Unit,
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
-    onReply: (text: String, quickReplyId: String?) -> Unit = { _, _ -> },
+    onReply: (text: String, quickReplyId: String?) -> Boolean = { _, _ -> true },
     onCycleVoiceLang: () -> Unit = {},
 ) {
     if (live.stage == Screening.Stage.Meeting) {
@@ -221,13 +227,14 @@ internal fun ScreenPage(
                 AnimatedVisibility(!over && live.canReply) {
                     Column(Modifier.padding(bottom = 12.dp)) {
                         Text(
-                            "Or reply silently",
+                            "Or reply with Tap & Talk",
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 6.dp),
                         )
                         QuickReplyStrip(
                             callContext = live.callContext,
+                            enabled = !live.replyQueueFull,
                             onSelect = { reply ->
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onReply(reply.spoken, reply.id)
@@ -273,7 +280,7 @@ internal fun ScreenPage(
 }
 
 /**
- * Interactive Meeting mode layout: caller + voice actions pinned cleanly at the top (so the
+ * Interactive Tap & Talk layout: caller + voice actions pinned cleanly at the top (so the
  * keyboard never hides Hang up / Switch to voice), scrollable chat bubbles in the middle,
  * context-aware 1-tap quick replies and message composer docked above the IME.
  */
@@ -282,7 +289,7 @@ private fun MeetingCallPage(
     live: Screening.Live,
     onPickUp: () -> Unit,
     onHangUp: () -> Unit,
-    onReply: (text: String, quickReplyId: String?) -> Unit,
+    onReply: (text: String, quickReplyId: String?) -> Boolean,
     onCycleVoiceLang: () -> Unit,
     topPadding: androidx.compose.ui.unit.Dp,
 ) {
@@ -301,10 +308,11 @@ private fun MeetingCallPage(
 
     fun sendDraft() {
         val clean = draft.text.toString().trim()
-        if (clean.isEmpty()) return
-        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-        draft.clearText()
-        onReply(clean, null)
+        if (clean.isEmpty() || live.replyQueueFull) return
+        if (onReply(clean, null)) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            draft.clearText()
+        }
     }
 
     Surface(Modifier.fillMaxSize(), color = scheme.surface) {
@@ -339,7 +347,7 @@ private fun MeetingCallPage(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "Meeting mode · silent",
+                            "Tap & Talk · silent",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
@@ -414,19 +422,30 @@ private fun MeetingCallPage(
                 // Context-aware 1-tap quick replies
                 QuickReplyStrip(
                     callContext = live.callContext,
+                    enabled = !live.replyQueueFull,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     onSelect = { reply ->
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onReply(reply.spoken, reply.id)
+                        if (onReply(reply.spoken, reply.id)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                     },
-                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
                 )
+
+                AnimatedVisibility(visible = live.replyQueueFull) {
+                    Text(
+                        "1 reply queued up next — wait a moment to send another",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                    )
+                }
 
                 // Composer bar: voice language chip + text box + Send
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -481,7 +500,7 @@ private fun MeetingCallPage(
                         )
                     }
 
-                    val canSend = draft.text.isNotBlank()
+                    val canSend = draft.text.isNotBlank() && !live.replyQueueFull
                     Box(
                         Modifier
                             .size(46.dp)
@@ -558,6 +577,14 @@ private fun ReplyBubble(entry: MeetingTranscript.Entry.You) {
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(4.dp))
+                } else if (entry.state == MeetingTranscript.ReplyState.Queued) {
+                    Icon(
+                        Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = scheme.onPrimaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
                 } else if (entry.recordedVoice) {
                     Icon(
                         Icons.Rounded.Mic,
@@ -569,6 +596,7 @@ private fun ReplyBubble(entry: MeetingTranscript.Entry.You) {
                 }
                 val prefix = if (entry.recordedVoice) "Your voice · " else ""
                 val statusText = when (entry.state) {
+                    MeetingTranscript.ReplyState.Queued -> "Up next…"
                     MeetingTranscript.ReplyState.Preparing -> "Preparing…"
                     MeetingTranscript.ReplyState.Speaking -> "${prefix}Speaking…"
                     MeetingTranscript.ReplyState.Spoken -> "${prefix}Spoken"
@@ -589,6 +617,7 @@ private fun QuickReplyStrip(
     callContext: MeetingReplies.CallContext,
     onSelect: (MeetingReplies.QuickReply) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
@@ -598,7 +627,7 @@ private fun QuickReplyStrip(
         replies.filter { MeetingReplies.isRecorded(context, it.id) }.map { it.id }.toSet()
     }
     LazyRow(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.45f },
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -613,7 +642,7 @@ private fun QuickReplyStrip(
                         if (hasVoice) scheme.secondary.copy(alpha = 0.35f) else scheme.outlineVariant.copy(alpha = 0.45f),
                         CircleShape,
                     )
-                    .clickable(role = Role.Button) { onSelect(reply) }
+                    .clickable(enabled = enabled, role = Role.Button) { onSelect(reply) }
                     .padding(horizontal = 13.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

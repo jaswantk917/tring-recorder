@@ -78,6 +78,15 @@ class RecordingsProvider : ContentProvider() {
                 val taken = Screening.takeNow(context, arg.orEmpty(), meeting = true, callContext = kind)
                 return Bundle().apply { putBoolean("taken", taken) }
             }
+            "screen_open" -> {
+                val active = Screening.isActive()
+                val opened = if (active) Screening.reopen(context) else false
+                return Bundle().apply {
+                    putBoolean("active", active)
+                    putBoolean("opened", opened)
+                    if (active) putParcelable("intent", ScreenNotification.openIntent(context))
+                }
+            }
         }
         return null
     }
