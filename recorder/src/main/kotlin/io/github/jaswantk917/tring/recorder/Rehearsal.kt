@@ -16,6 +16,12 @@ object Rehearsal {
             parts.filter { it.length() > 0 }.map { it.readBytes() }
                 .reduceOrNull { a, b -> a + Pcm.bytes(Pcm.silence(gapMs)) + b }
         } ?: return
+        playPcm(sound)
+    }
+
+    /** Plays raw 16 kHz 16-bit mono PCM bytes on the phone speaker until done or cancelled. */
+    suspend fun playPcm(sound: ByteArray) {
+        if (sound.isEmpty()) return
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(Pcm.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())

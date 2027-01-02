@@ -15,6 +15,7 @@ import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -45,6 +46,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -66,6 +68,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -82,6 +85,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -95,12 +99,14 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Voicemail
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -304,6 +310,7 @@ class RecordingsActivity : ComponentActivity() {
     private fun delete(recording: Recording) {
         notes.forget(recording.id)
         Callers.forget(this, recording.id)
+        UiPrefs.markPlayed(this, recording.id)
         try {
             contentResolver.delete(recording.uri, null, null)
             refresh()
@@ -326,6 +333,7 @@ class RecordingsActivity : ComponentActivity() {
 fun RecorderTheme(
     paletteOverride: RecorderPalette? = null,
     darkModeOverride: DarkMode? = null,
+    fontOverride: AppFont? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -333,11 +341,13 @@ fun RecorderTheme(
     if (!inspecting) remember(context) { UiPrefs.ensureLoaded(context) }
     val prefDarkMode by UiPrefs.darkMode.collectAsState()
     val prefPalette by UiPrefs.palette.collectAsState()
+    val prefFont by UiPrefs.font.collectAsState()
     val amoled by UiPrefs.amoled.collectAsState()
     val blur by UiPrefs.blur.collectAsState()
 
     val darkMode = darkModeOverride ?: prefDarkMode
     val palette = paletteOverride ?: prefPalette
+    val font = fontOverride ?: prefFont
     val dark = darkMode.isDark()
     val base = palette.colorScheme(context, dark)
     val trueBlack = dark && amoled && !inspecting
@@ -355,10 +365,16 @@ fun RecorderTheme(
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalDarkTheme provides dark,
+        LocalAmoled provides trueBlack,
         LocalBlur provides blur,
         androidx.compose.material3.LocalTonalElevationEnabled provides !trueBlack,
     ) {
-        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), content = content)
+        MaterialExpressiveTheme(
+            colorScheme = scheme,
+            motionScheme = MotionScheme.expressive(),
+            typography = recorderTypography(font),
+            content = content,
+        )
     }
 }
 
@@ -424,6 +440,7 @@ private fun RecordingList(
     val bars = WindowInsets.systemBars.asPaddingValues()
     val work by processor.work.collectAsState()
     val tick by processor.saved.collectAsState()
+    val unplayedIds by UiPrefs.unplayedIds.collectAsState()
     val context = LocalContext.current
     val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
     val shell by Shell.status.collectAsState()
@@ -444,7 +461,16 @@ private fun RecordingList(
             val gist = summary?.lineSequence()?.firstOrNull()?.removePrefix("• ")
                 ?: lines?.let(Excerpt::of)?.text
             val transcriptText = lines?.takeIf { it.isNotEmpty() }?.joinToString(" ") { it.text }
-            put(rec.id, CallMeta(isMessage = notes.isMessage(rec.id), summary = summary, gist = gist, transcriptText = transcriptText))
+            put(
+                rec.id,
+                CallMeta(
+                    isMessage = notes.isMessage(rec.id),
+                    isTapTalk = notes.isTapTalk(rec.id),
+                    summary = summary,
+                    gist = gist,
+                    transcriptText = transcriptText,
+                ),
+            )
         }
     }
 
@@ -538,10 +564,13 @@ private fun RecordingList(
                         }
                         dayCalls.forEachIndexed { index, recording ->
                             val shape = groupedRowShape(index, dayCalls.size)
+                            val rowMeta = metaById[recording.id]
+                            val unplayed = !inspecting && recording.id in unplayedIds && (rowMeta?.isMessage == true || rowMeta?.isTapTalk == true)
                             item(key = recording.id) {
                                 RecordingRow(
                                     recording = recording,
-                                    meta = metaById[recording.id],
+                                    meta = rowMeta,
+                                    unplayed = unplayed,
                                     working = work[recording.id].let { it != null && it !is Processor.Work.Failed },
                                     shape = shape,
                                     onClick = { onOpen(recording) },
@@ -736,7 +765,7 @@ private fun LatelyCard(recordings: List<Recording>, notes: Notes, processor: Pro
     var open by remember { mutableStateOf(if (inspecting) true else prefs?.getBoolean(LATELY_OPEN, false) == true) }
     val turn by animateFloatAsState(if (open) 180f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "fold")
     if (!inspecting && canSummarize == false) return
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), border = amoledCardBorder(), modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 16.dp).animateContentSize()) {
             val color = MaterialTheme.colorScheme.onSurface
             Row(
@@ -782,6 +811,7 @@ private fun LatelyCard(recordings: List<Recording>, notes: Notes, processor: Pro
 private fun RecordingRow(
     recording: Recording,
     meta: CallMeta?,
+    unplayed: Boolean,
     working: Boolean,
     shape: Shape,
     onClick: () -> Unit,
@@ -789,8 +819,10 @@ private fun RecordingRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val message = meta?.isMessage == true
-    val kind = remember(recording.how, message) { CallSearch.callKindLabel(recording.how, message) }
+    val tapTalk = meta?.isTapTalk == true
+    val kind = remember(recording.how, message, tapTalk) { CallSearch.callKindLabel(recording.how, message, tapTalk) }
     val kindIcon = when (kind) {
+        "Tap & Talk" -> Icons.Rounded.RecordVoiceOver
         "Message" -> Icons.Rounded.Voicemail
         "Screened" -> Icons.Rounded.Shield
         "You called" -> Icons.AutoMirrored.Rounded.CallMade
@@ -800,6 +832,7 @@ private fun RecordingRow(
     Surface(
         color = scheme.surfaceContainerLow,
         shape = shape,
+        border = amoledCardBorder(),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -814,19 +847,55 @@ private fun RecordingRow(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        Text(recording.who, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (message) {
+                        Text(
+                            recording.who,
+                            style = if (unplayed) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (tapTalk) {
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "Message", style = MaterialTheme.typography.labelSmall, color = scheme.onTertiaryContainer, maxLines = 1,
+                                "Tap & Talk",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onPrimaryContainer,
+                                maxLines = 1,
+                                modifier = Modifier.clip(CircleShape).background(scheme.primaryContainer).padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        } else if (message) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Message",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onTertiaryContainer,
+                                maxLines = 1,
                                 modifier = Modifier.clip(CircleShape).background(scheme.tertiaryContainer).padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
                     }
                     Spacer(Modifier.width(8.dp))
                     Crossfade(working, label = "row") { busy ->
-                        if (busy) LoadingIndicator(Modifier.size(20.dp))
-                        else Text(timeLabel(recording.at), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                        if (busy) {
+                            LoadingIndicator(Modifier.size(20.dp))
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (unplayed) {
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(scheme.primary),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(
+                                    timeLabel(recording.at),
+                                    style = if (unplayed) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                    color = if (unplayed) scheme.primary else scheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
                 meta?.gist?.let {
@@ -840,7 +909,11 @@ private fun RecordingRow(
                         Icon(
                             kindIcon,
                             contentDescription = null,
-                            tint = if (message) scheme.tertiary else scheme.outline,
+                            tint = when {
+                                tapTalk -> scheme.primary
+                                message -> scheme.tertiary
+                                else -> scheme.outline
+                            },
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(Modifier.width(4.dp))
@@ -903,6 +976,7 @@ private fun RecordingDetail(
 
     LaunchedEffect(recording.id, inspecting) {
         if (inspecting) return@LaunchedEffect
+        UiPrefs.markPlayed(context, recording.id)
         IndicModel.refresh(context)
         when {
             work != null -> Unit
@@ -910,14 +984,29 @@ private fun RecordingDetail(
             !lines.isNullOrEmpty() && summary == null && Auto.summarize(context) -> processor.summarize(recording)
         }
     }
+    LaunchedEffect(playback.playing, inspecting) {
+        if (!inspecting && playback.playing) {
+            UiPrefs.markPlayed(context, recording.id)
+        }
+    }
 
     val bars = WindowInsets.systemBars.asPaddingValues()
     val listening = work as? Processor.Work.Listening
     val shown = listening?.lines ?: lines.orEmpty()
+    val hasChatSides = remember(shown, listening) { listening == null && shown.any { it.them != null } }
     val minutes = remember(shown) { Minute.of(shown) }
     val list = rememberLazyListState()
     val turns = remember(recording.id, tick) { notes.turns(recording.id) }
     val message = remember(recording.id, tick) { notes.isMessage(recording.id) }
+    val tapTalk = remember(recording.id, tick) { notes.isTapTalk(recording.id) }
+    val callerNumber = remember(recording.id, recording.number, recording.who, inspecting) {
+        recording.number ?: if (inspecting) recording.who.takeIf(Callers::isNumber) else Callers.number(context, recording.id, recording.who)
+    }
+    val kindDetailLabel = when {
+        tapTalk -> "Tap & Talk"
+        message -> "Left a message"
+        else -> recording.how
+    }
     // the bar only lifts off the page once the page has moved under it
     val lifted by animateFloatAsState(if (list.canScrollBackward) 1f else 0f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "bar")
     val density = LocalDensity.current
@@ -948,7 +1037,7 @@ private fun RecordingDetail(
                     Column(Modifier.weight(1f)) {
                         Text(recording.who, style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
-                            listOfNotNull(if (message) "Left a message" else recording.how, "${dayLabel(recording.at)}, ${timeLabel(recording.at)}").joinToString(" · "),
+                            listOfNotNull(kindDetailLabel, "${dayLabel(recording.at)}, ${timeLabel(recording.at)}").joinToString(" · "),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -963,6 +1052,37 @@ private fun RecordingDetail(
                         ) {
                             Text("Card", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            if (callerNumber != null) {
+                item(key = "quick-actions") {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                dialNumber(context, callerNumber)
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        ) {
+                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Call back", maxLines = 1, softWrap = false)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                smsNumber(context, callerNumber)
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        ) {
+                            Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("SMS", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1012,18 +1132,35 @@ private fun RecordingDetail(
                     }
                 }
             }
-            items(minutes, key = { "minute-${it.index}" }) { minute ->
-                val active = playback.playing && playback.position >= minute.atMs && playback.position < minute.atMs + 60_000
-                SpokenMinute(
-                    minute = minute,
-                    active = active,
-                    canSeek = playback.prepared,
-                    onSeek = {
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        playback.seekTo(minute.atMs, startPlaying = true)
-                    },
-                    modifier = Modifier.animateItem(),
-                )
+            if (hasChatSides) {
+                itemsIndexed(shown, key = { idx, line -> "chat-$idx-${line.atMs}" }) { index, line ->
+                    val nextAt = shown.getOrNull(index + 1)?.atMs ?: Int.MAX_VALUE
+                    val active = playback.playing && playback.position >= line.atMs && playback.position < nextAt
+                    TapTalkTranscriptBubble(
+                        line = line,
+                        active = active,
+                        canSeek = playback.prepared,
+                        onSeek = {
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            playback.seekTo(line.atMs, startPlaying = true)
+                        },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            } else {
+                items(minutes, key = { "minute-${it.index}" }) { minute ->
+                    val active = playback.playing && playback.position >= minute.atMs && playback.position < minute.atMs + 60_000
+                    SpokenMinute(
+                        minute = minute,
+                        active = active,
+                        canSeek = playback.prepared,
+                        onSeek = {
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            playback.seekTo(minute.atMs, startPlaying = true)
+                        },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
             }
         }
         // Ghanti's see-through bar: the page slides under it into the blur; the name shows once the big one has gone under
@@ -1284,7 +1421,7 @@ private fun Player(playback: Playback, turns: List<Turn>?) {
     val length = playback.length
     // the button rounds into a circle while it plays and settles back into a soft square at rest
     val corner by animateIntAsState(if (playing) 50 else 30, MaterialTheme.motionScheme.fastSpatialSpec(), label = "shape")
-    Surface(color = scheme.surfaceContainer, shape = RoundedCornerShape(32.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = scheme.surfaceContainer, shape = RoundedCornerShape(32.dp), border = amoledCardBorder(), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 14.dp, end = 18.dp, top = 14.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilledIconButton(
@@ -1373,7 +1510,7 @@ private fun SummaryCard(summary: String?, working: Boolean, waiting: Boolean, ca
     val color = MaterialTheme.colorScheme.onSurface
     var whole by rememberSaveable { mutableStateOf(false) }
     var clipped by remember(summary) { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(28.dp), border = amoledCardBorder(), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 14.dp).animateContentSize()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
@@ -1710,6 +1847,87 @@ private fun SpokenMinute(
     }
 }
 
+/** 2-sided chat bubble for interactive Tap & Talk transcripts: caller on the left, your spoken replies on the right. */
+@Composable
+private fun TapTalkTranscriptBubble(
+    line: Line,
+    active: Boolean,
+    canSeek: Boolean,
+    onSeek: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isYou = line.them == false
+    val bubbleShape = if (isYou) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+    } else {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
+    }
+    val bubbleBg by animateColorAsState(
+        when {
+            isYou -> scheme.primaryContainer
+            active -> scheme.secondaryContainer
+            else -> scheme.surfaceContainerHigh
+        },
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "chat-bg",
+    )
+    val textColor = when {
+        isYou -> scheme.onPrimaryContainer
+        active -> scheme.onSecondaryContainer
+        else -> scheme.onSurface
+    }
+    val metaColor = textColor.copy(alpha = 0.72f)
+    val borderColor = when {
+        active -> scheme.primary
+        !isYou && LocalAmoled.current -> scheme.outlineVariant.copy(alpha = 0.25f)
+        else -> null
+    }
+    val displayText = remember(line) { line.bubbleText }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = if (isYou) Arrangement.End else Arrangement.Start,
+    ) {
+        Column(
+            Modifier
+                .widthIn(max = 310.dp)
+                .clip(bubbleShape)
+                .background(bubbleBg)
+                .then(if (borderColor != null) Modifier.border(1.dp, borderColor, bubbleShape) else Modifier)
+                .padding(horizontal = 15.dp, vertical = 11.dp),
+        ) {
+            SelectionContainer {
+                Text(
+                    displayText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (line.unsure) textColor.copy(alpha = 0.55f) else textColor,
+                )
+            }
+            Row(
+                Modifier
+                    .padding(top = 5.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = canSeek, onClick = onSeek)
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (isYou) {
+                    Text("You", style = MaterialTheme.typography.labelSmallEmphasized, color = metaColor, maxLines = 1)
+                    Text("·", style = MaterialTheme.typography.labelSmall, color = metaColor)
+                }
+                Text(
+                    durationLabel(line.atMs.toLong()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) scheme.primary else metaColor,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 private fun dayLabel(at: Long): String {
     val day = Calendar.getInstance().apply { timeInMillis = at }
     val today = Calendar.getInstance()
@@ -1808,4 +2026,18 @@ private fun openCard(context: Context, contactId: Long) {
         val open = Intent(Intent.ACTION_VIEW, uri).setClassName(tring, "io.github.jaswantk917.ghanti.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (runCatching { context.startActivity(open) }.isSuccess) return
     }
+}
+
+/** Opens the phone dialer pre-filled with [number] (no CALL_PHONE permission required). */
+private fun dialNumber(context: Context, number: String) {
+    val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number.trim(), null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
+}
+
+/** Opens the default SMS composer addressed to [number]. */
+private fun smsNumber(context: Context, number: String) {
+    val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number.trim(), null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
 }

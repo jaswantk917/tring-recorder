@@ -41,4 +41,53 @@ class LineTest {
 
     @Test
     fun `no lines make no paragraphs`() = assertEquals(emptyList<Minute>(), Minute.of(emptyList()))
+
+    @Test
+    fun `a sided line preserves caller and user sides when keepSide is enabled`() {
+        assertEquals(Line(true, 1_000, "Order at gate", 1f), Line.read("T\t1000\t1.0\tOrder at gate", keepSide = true))
+        assertEquals(Line(false, 2_500, "You: Leave with guard", 1f), Line.read("Y\t2500\t1.0\tYou: Leave with guard", keepSide = true))
+        assertEquals(Line(null, 3_000, "Plain note", 0.9f), Line.read("-\t3000\t0.9\tPlain note", keepSide = true))
+    }
+
+    @Test
+    fun `bubbleText strips You prefix only on user turns`() {
+        assertEquals("Leave with guard", Line(false, 2_000, "You: Leave with guard").bubbleText)
+        assertEquals("You: quoted by caller", Line(true, 1_000, "You: quoted by caller").bubbleText)
+    }
+
+    @Test
+    fun `Notes preserves 2-sided Tap & Talk transcripts while keeping plain notes backward compatible`() {
+        val root = java.nio.file.Files.createTempDirectory("notes-test").toFile().apply { deleteOnExit() }
+        val notes = Notes(null, root)
+
+        // Plain call note (no keepSides): sides stay null for backward compatibility
+        notes.saveTranscript(10L, listOf(Line(true, 0, "Hello"), Line(false, 2_000, "Hi")))
+        val plain = notes.transcript(10L)!!
+        assertEquals(listOf(null, null), plain.map { it.them })
+
+        // Tap & Talk note (keepSides = true): sides survive disk round-trip
+        val chat = listOf(
+            Line(true, 1_000, "Swiggy order at gate"),
+            Line(false, 3_000, "You: Please leave with guard"),
+            Line(true, 5_500, "Okay sir"),
+        )
+        notes.saveTranscript(20L, chat, keepSides = true)
+        notes.markTapTalk(20L)
+        assertTrue(notes.isTapTalk(20L))
+        assertFalse(notes.isMessage(20L))
+
+        val restored = notes.transcript(20L)!!
+        assertEquals(listOf(true, false, true), restored.map { it.them })
+        assertEquals("Please leave with guard", restored[1].bubbleText)
+        assertEquals("Swiggy order at gate\nYou: Please leave with guard\nOkay sir", Minute.plain(restored))
+
+        // Voicemail marker is distinct from Tap & Talk, and forget clears both
+        notes.markMessage(30L)
+        assertTrue(notes.isMessage(30L))
+        assertFalse(notes.isTapTalk(30L))
+
+        notes.forget(20L)
+        assertFalse(notes.isTapTalk(20L))
+        assertNull(notes.transcript(20L))
+    }
 }

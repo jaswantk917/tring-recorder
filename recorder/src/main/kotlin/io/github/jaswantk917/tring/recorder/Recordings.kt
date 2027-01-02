@@ -20,6 +20,7 @@ data class Recording(
     val contactId: Long? = null,
     val how: String? = null,
     val sizeBytes: Long = 0L,
+    val number: String? = null,
 )
 
 /** The calls this app recorded, from the phone's media library. */
@@ -79,6 +80,7 @@ object Recordings {
                     contactId = contact?.first,
                     how = Callers.how(context, id),
                     sizeBytes = cursor.getLong(4).coerceAtLeast(0L),
+                    number = Callers.number(context, id, saved),
                 )
             }
         }

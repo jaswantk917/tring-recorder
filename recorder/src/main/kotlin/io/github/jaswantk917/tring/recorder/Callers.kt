@@ -58,6 +58,13 @@ object Callers {
         }
     }
 
+    /** phone number for recording [id] (falling back to [who] if it looks like a number), or null if unavailable */
+    fun number(context: Context, id: Long, who: String = ""): String? {
+        val stored = prefs(context).getString("call:$id", null)?.drop(1)?.trim()
+        if (!stored.isNullOrBlank()) return stored
+        return who.trim().takeIf(::isNumber)
+    }
+
     /**
      * Who a recording was with in your contacts, read here, so it never depends on the name Tring passed as the call
      * started: their contact and name, or null. [looked]: numbers already looked up this time round.

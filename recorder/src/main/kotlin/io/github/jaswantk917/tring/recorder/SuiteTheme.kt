@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -12,12 +13,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontSynthesis
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 
 /** User theme polarity choice shared across the suite (Samay, Tring, Tring++). */
 enum class DarkMode(val label: String) {
     SYSTEM("Auto"),
     LIGHT("Light"),
     DARK("Dark"),
+}
+
+/** App-wise font style choice: bold Expressive Google Sans Flex, lighter Normal weights, or phone System font. */
+enum class AppFont(val label: String) {
+    BOLD("Bold"),
+    NORMAL("Normal"),
+    SYSTEM("System"),
+    ;
+
+    companion object {
+        fun parse(name: String?): AppFont = entries.firstOrNull { it.name == name } ?: BOLD
+    }
 }
 
 @Composable
@@ -30,8 +51,157 @@ fun DarkMode.isDark(): Boolean = when (this) {
 /** Whether the active app theme is currently dark, honouring the user's [DarkMode] choice. */
 val LocalDarkTheme = compositionLocalOf { false }
 
+/** Whether true-black AMOLED dark mode is currently active (used for crisp hairline rims). */
+val LocalAmoled = staticCompositionLocalOf { false }
+
 /** Whether edge progressive blur is enabled; see [UiPrefs.blur]. */
 val LocalBlur = staticCompositionLocalOf { false }
+
+private val FlexWeights = listOf(400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900)
+
+// Google Sans Flex is a single variable file (instanced down to the wght and ROND axes);
+// Compose resolves a family by weight, so every weight needs its own Font entry.
+@OptIn(ExperimentalTextApi::class)
+private fun flexFamily(roundness: Float) = FontFamily(
+    FlexWeights.map { weight ->
+        Font(
+            resId = R.font.google_sans_flex,
+            weight = FontWeight(weight),
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(weight),
+                FontVariation.Setting("ROND", roundness),
+            ),
+        )
+    },
+)
+
+val SansFlex: FontFamily by lazy { flexFamily(roundness = 0f) }
+val RoundedFlex: FontFamily by lazy { flexFamily(roundness = 100f) }
+
+private fun TextStyle.with(family: FontFamily, weight: Int, letterSpacingEm: Float? = null) = copy(
+    fontFamily = family,
+    fontWeight = FontWeight(weight),
+    fontSynthesis = FontSynthesis.None,
+    letterSpacing = letterSpacingEm?.em ?: letterSpacing,
+)
+
+private val baseTypography = Typography()
+
+val BoldTypography: Typography by lazy {
+    Typography(
+        displayLarge = baseTypography.displayLarge.with(RoundedFlex, 700, -0.02f),
+        displayMedium = baseTypography.displayMedium.with(RoundedFlex, 700, -0.02f),
+        displaySmall = baseTypography.displaySmall.with(RoundedFlex, 700, -0.01f),
+        headlineLarge = baseTypography.headlineLarge.with(RoundedFlex, 700, -0.01f),
+        headlineMedium = baseTypography.headlineMedium.with(RoundedFlex, 650),
+        headlineSmall = baseTypography.headlineSmall.with(RoundedFlex, 650),
+        titleLarge = baseTypography.titleLarge.with(RoundedFlex, 600),
+        titleMedium = baseTypography.titleMedium.with(SansFlex, 600),
+        titleSmall = baseTypography.titleSmall.with(SansFlex, 600),
+        bodyLarge = baseTypography.bodyLarge.with(SansFlex, 400),
+        bodyMedium = baseTypography.bodyMedium.with(SansFlex, 400),
+        bodySmall = baseTypography.bodySmall.with(SansFlex, 450),
+        labelLarge = baseTypography.labelLarge.with(SansFlex, 600),
+        labelMedium = baseTypography.labelMedium.with(SansFlex, 600),
+        labelSmall = baseTypography.labelSmall.with(SansFlex, 600),
+        displayLargeEmphasized = baseTypography.displayLargeEmphasized.with(RoundedFlex, 900, -0.02f),
+        displayMediumEmphasized = baseTypography.displayMediumEmphasized.with(RoundedFlex, 900, -0.02f),
+        displaySmallEmphasized = baseTypography.displaySmallEmphasized.with(RoundedFlex, 850, -0.01f),
+        headlineLargeEmphasized = baseTypography.headlineLargeEmphasized.with(RoundedFlex, 850, -0.01f),
+        headlineMediumEmphasized = baseTypography.headlineMediumEmphasized.with(RoundedFlex, 800),
+        headlineSmallEmphasized = baseTypography.headlineSmallEmphasized.with(RoundedFlex, 800),
+        titleLargeEmphasized = baseTypography.titleLargeEmphasized.with(RoundedFlex, 750),
+        titleMediumEmphasized = baseTypography.titleMediumEmphasized.with(RoundedFlex, 750),
+        titleSmallEmphasized = baseTypography.titleSmallEmphasized.with(SansFlex, 750),
+        bodyLargeEmphasized = baseTypography.bodyLargeEmphasized.with(SansFlex, 600),
+        bodyMediumEmphasized = baseTypography.bodyMediumEmphasized.with(SansFlex, 600),
+        bodySmallEmphasized = baseTypography.bodySmallEmphasized.with(SansFlex, 600),
+        labelLargeEmphasized = baseTypography.labelLargeEmphasized.with(SansFlex, 750),
+        labelMediumEmphasized = baseTypography.labelMediumEmphasized.with(SansFlex, 750),
+        labelSmallEmphasized = baseTypography.labelSmallEmphasized.with(SansFlex, 750),
+    )
+}
+
+/** Clean regular-weight typography using Google Sans Flex without heavy bold headers/labels. */
+val NormalTypography: Typography by lazy {
+    Typography(
+        displayLarge = baseTypography.displayLarge.with(SansFlex, 500, -0.01f),
+        displayMedium = baseTypography.displayMedium.with(SansFlex, 500, -0.01f),
+        displaySmall = baseTypography.displaySmall.with(SansFlex, 500),
+        headlineLarge = baseTypography.headlineLarge.with(SansFlex, 500),
+        headlineMedium = baseTypography.headlineMedium.with(SansFlex, 500),
+        headlineSmall = baseTypography.headlineSmall.with(SansFlex, 500),
+        titleLarge = baseTypography.titleLarge.with(SansFlex, 500),
+        titleMedium = baseTypography.titleMedium.with(SansFlex, 450),
+        titleSmall = baseTypography.titleSmall.with(SansFlex, 450),
+        bodyLarge = baseTypography.bodyLarge.with(SansFlex, 400),
+        bodyMedium = baseTypography.bodyMedium.with(SansFlex, 400),
+        bodySmall = baseTypography.bodySmall.with(SansFlex, 400),
+        labelLarge = baseTypography.labelLarge.with(SansFlex, 500),
+        labelMedium = baseTypography.labelMedium.with(SansFlex, 500),
+        labelSmall = baseTypography.labelSmall.with(SansFlex, 500),
+        displayLargeEmphasized = baseTypography.displayLargeEmphasized.with(SansFlex, 600, -0.01f),
+        displayMediumEmphasized = baseTypography.displayMediumEmphasized.with(SansFlex, 600, -0.01f),
+        displaySmallEmphasized = baseTypography.displaySmallEmphasized.with(SansFlex, 600),
+        headlineLargeEmphasized = baseTypography.headlineLargeEmphasized.with(SansFlex, 600),
+        headlineMediumEmphasized = baseTypography.headlineMediumEmphasized.with(SansFlex, 600),
+        headlineSmallEmphasized = baseTypography.headlineSmallEmphasized.with(SansFlex, 600),
+        titleLargeEmphasized = baseTypography.titleLargeEmphasized.with(SansFlex, 650),
+        titleMediumEmphasized = baseTypography.titleMediumEmphasized.with(SansFlex, 650),
+        titleSmallEmphasized = baseTypography.titleSmallEmphasized.with(SansFlex, 650),
+        bodyLargeEmphasized = baseTypography.bodyLargeEmphasized.with(SansFlex, 600),
+        bodyMediumEmphasized = baseTypography.bodyMediumEmphasized.with(SansFlex, 600),
+        bodySmallEmphasized = baseTypography.bodySmallEmphasized.with(SansFlex, 550),
+        labelLargeEmphasized = baseTypography.labelLargeEmphasized.with(SansFlex, 600),
+        labelMediumEmphasized = baseTypography.labelMediumEmphasized.with(SansFlex, 600),
+        labelSmallEmphasized = baseTypography.labelSmallEmphasized.with(SansFlex, 600),
+    )
+}
+
+/**
+ * Phone's default system font (Roboto / OEM typeface) at standard Material 3 weights,
+ * while preserving bold emphasized weights for unread/unplayed indicators and headers.
+ */
+val SystemTypography: Typography by lazy {
+    Typography(
+        displayLarge = baseTypography.displayLarge.with(FontFamily.Default, 400),
+        displayMedium = baseTypography.displayMedium.with(FontFamily.Default, 400),
+        displaySmall = baseTypography.displaySmall.with(FontFamily.Default, 400),
+        headlineLarge = baseTypography.headlineLarge.with(FontFamily.Default, 400),
+        headlineMedium = baseTypography.headlineMedium.with(FontFamily.Default, 400),
+        headlineSmall = baseTypography.headlineSmall.with(FontFamily.Default, 400),
+        titleLarge = baseTypography.titleLarge.with(FontFamily.Default, 400),
+        titleMedium = baseTypography.titleMedium.with(FontFamily.Default, 500),
+        titleSmall = baseTypography.titleSmall.with(FontFamily.Default, 500),
+        bodyLarge = baseTypography.bodyLarge.with(FontFamily.Default, 400),
+        bodyMedium = baseTypography.bodyMedium.with(FontFamily.Default, 400),
+        bodySmall = baseTypography.bodySmall.with(FontFamily.Default, 400),
+        labelLarge = baseTypography.labelLarge.with(FontFamily.Default, 500),
+        labelMedium = baseTypography.labelMedium.with(FontFamily.Default, 500),
+        labelSmall = baseTypography.labelSmall.with(FontFamily.Default, 500),
+        displayLargeEmphasized = baseTypography.displayLargeEmphasized.with(FontFamily.Default, 600),
+        displayMediumEmphasized = baseTypography.displayMediumEmphasized.with(FontFamily.Default, 600),
+        displaySmallEmphasized = baseTypography.displaySmallEmphasized.with(FontFamily.Default, 600),
+        headlineLargeEmphasized = baseTypography.headlineLargeEmphasized.with(FontFamily.Default, 600),
+        headlineMediumEmphasized = baseTypography.headlineMediumEmphasized.with(FontFamily.Default, 600),
+        headlineSmallEmphasized = baseTypography.headlineSmallEmphasized.with(FontFamily.Default, 600),
+        titleLargeEmphasized = baseTypography.titleLargeEmphasized.with(FontFamily.Default, 700),
+        titleMediumEmphasized = baseTypography.titleMediumEmphasized.with(FontFamily.Default, 700),
+        titleSmallEmphasized = baseTypography.titleSmallEmphasized.with(FontFamily.Default, 700),
+        bodyLargeEmphasized = baseTypography.bodyLargeEmphasized.with(FontFamily.Default, 600),
+        bodyMediumEmphasized = baseTypography.bodyMediumEmphasized.with(FontFamily.Default, 600),
+        bodySmallEmphasized = baseTypography.bodySmallEmphasized.with(FontFamily.Default, 600),
+        labelLargeEmphasized = baseTypography.labelLargeEmphasized.with(FontFamily.Default, 600),
+        labelMediumEmphasized = baseTypography.labelMediumEmphasized.with(FontFamily.Default, 600),
+        labelSmallEmphasized = baseTypography.labelSmallEmphasized.with(FontFamily.Default, 600),
+    )
+}
+
+fun recorderTypography(font: AppFont): Typography = when (font) {
+    AppFont.BOLD -> BoldTypography
+    AppFont.NORMAL -> NormalTypography
+    AppFont.SYSTEM -> SystemTypography
+}
 
 /** Curated Material 3 Expressive palettes shared with Tring and Samay. */
 enum class RecorderPalette(val displayName: String) {

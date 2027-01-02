@@ -207,4 +207,138 @@ class MeetingChatTest {
         val message = Screening.Live(who = "Mom", stage = Screening.Stage.Message)
         assertTrue(ScreenNotification.subtitleFor(message).contains("Tap to return"))
     }
+
+    @Test
+    fun `custom quick replies add edit delete and survive JSON round trip`() {
+        val initial = MeetingReplies.StoredReplies()
+        val added = MeetingReplies.withAddedCustom(
+            stored = initial,
+            label = "At reception",
+            spoken = "Please leave it at reception, thank you.",
+            contexts = setOf(MeetingReplies.CallContext.Delivery),
+            idGenerator = { "custom_reception" },
+        )!!
+        val (afterAdd, created) = added
+        assertEquals("custom_reception", created.id)
+        assertTrue(created.custom)
+        assertEquals("At reception", created.label)
+
+        val resolvedAfterAdd = MeetingReplies.resolve(afterAdd)
+        assertEquals(MeetingReplies.defaults.size + 1, resolvedAfterAdd.size)
+        assertTrue(MeetingReplies.forContext(resolvedAfterAdd, MeetingReplies.CallContext.Delivery).any { it.id == "custom_reception" })
+        assertFalse(MeetingReplies.forContext(resolvedAfterAdd, MeetingReplies.CallContext.Ride).any { it.id == "custom_reception" })
+
+        // Edit custom reply label, phrase, and context bucket to All
+        val (afterEdit, edited) = MeetingReplies.withUpdated(
+            stored = afterAdd,
+            id = created.id,
+            label = "Front desk",
+            spoken = "Please drop it at the front desk.",
+            contexts = MeetingReplies.ContextBucket.All.contexts,
+        )
+        assertTrue(edited)
+
+        // JSON persistence round-trip
+        val json = MeetingReplies.serializeStored(afterEdit)
+        val restored = MeetingReplies.parseStored(json)
+        val restoredList = MeetingReplies.resolve(restored)
+        val restoredCustom = restoredList.first { it.id == created.id }
+        assertEquals("Front desk", restoredCustom.label)
+        assertEquals("Please drop it at the front desk.", restoredCustom.spoken)
+        assertTrue(restoredCustom.custom)
+        assertTrue(MeetingReplies.forContext(restoredList, MeetingReplies.CallContext.Ride).any { it.id == created.id })
+
+        // Built-in replies cannot be deleted via deleteCustom, custom replies can
+        assertFalse(MeetingReplies.withDeletedCustom(restored, "leave_guard").second)
+        val (afterDelete, deleted) = MeetingReplies.withDeletedCustom(restored, created.id)
+        assertTrue(deleted)
+        assertEquals(MeetingReplies.defaults.size, MeetingReplies.resolve(afterDelete).size)
+    }
+
+    @Test
+    fun `built-in quick replies can be edited and reset back to defaults`() {
+        val initial = MeetingReplies.StoredReplies()
+        val (edited, changed) = MeetingReplies.withUpdated(
+            stored = initial,
+            id = "leave_guard",
+            label = "Drop with security",
+            spoken = "Please drop the parcel with building security.",
+            contexts = setOf(MeetingReplies.CallContext.Delivery),
+        )
+        assertTrue(changed)
+        assertTrue("leave_guard" in edited.overrides)
+
+        val roundTripped = MeetingReplies.parseStored(MeetingReplies.serializeStored(edited))
+        val updatedReply = MeetingReplies.resolve(roundTripped).first { it.id == "leave_guard" }
+        assertEquals("Drop with security", updatedReply.label)
+        assertFalse(updatedReply.custom)
+
+        val (resetOne, wasReset) = MeetingReplies.withResetBuiltIn(roundTripped, "leave_guard")
+        assertTrue(wasReset)
+        assertFalse("leave_guard" in resetOne.overrides)
+        assertEquals("Leave with guard", MeetingReplies.resolve(resetOne).first { it.id == "leave_guard" }.label)
+
+        // Malformed JSON falls back safely without losing built-in defaults
+        assertEquals(MeetingReplies.defaults, MeetingReplies.resolve(MeetingReplies.parseStored("{bad json")))
+    }
+
+    @Test
+    fun `blank custom quick replies are rejected and all replies are recordable without 5-item cap`() {
+        assertEquals(null, MeetingReplies.withAddedCustom(MeetingReplies.StoredReplies(), "   ", "Hello", setOf(MeetingReplies.CallContext.General)))
+        assertEquals(null, MeetingReplies.withAddedCustom(MeetingReplies.StoredReplies(), "Label", "   ", setOf(MeetingReplies.CallContext.General)))
+
+        val custom = MeetingReplies.QuickReply("custom_1", "Custom", "Custom spoken phrase", setOf(MeetingReplies.CallContext.General), custom = true)
+        val allReplies = MeetingReplies.defaults + custom
+        assertTrue("expected more than 5 built-in replies", MeetingReplies.defaults.size > 5)
+        assertTrue("every built-in and custom reply must be recordable", allReplies.all(MeetingReplies::isRecordable))
+    }
+
+    @Test
+    fun `voice language parses persisted names safely with Auto fallback`() {
+        assertEquals(MeetingSpeaker.VoiceLang.Auto, MeetingSpeaker.VoiceLang.parse(null))
+        assertEquals(MeetingSpeaker.VoiceLang.Auto, MeetingSpeaker.VoiceLang.parse("unknown"))
+        assertEquals(MeetingSpeaker.VoiceLang.English, MeetingSpeaker.VoiceLang.parse("English"))
+        assertEquals(MeetingSpeaker.VoiceLang.Hindi, MeetingSpeaker.VoiceLang.parse("hindi"))
+        for (lang in MeetingSpeaker.VoiceLang.entries) {
+            assertEquals(lang, MeetingSpeaker.VoiceLang.parse(lang.name))
+        }
+    }
+
+    @Test
+    fun `terminal goodbye submission starts when idle and replaces queued reply when full`() {
+        val gate = ReplyGate<String>()
+        val idle = gate.submitTerminal { queued ->
+            assertFalse(queued)
+            "goodbye-now"
+        }
+        assertEquals(ReplyGate.Result.StartNow, idle.result)
+        assertEquals("goodbye-now", idle.item)
+        assertEquals(null, idle.replacedPending)
+
+        gate.clear()
+        gate.submit { "speaking" }
+        gate.submit { "queued-old" }
+        assertTrue(gate.isFull)
+
+        val terminal = gate.submitTerminal { queued ->
+            assertTrue(queued)
+            "goodbye-next"
+        }
+        assertEquals(ReplyGate.Result.QueuedNext, terminal.result)
+        assertEquals("goodbye-next", terminal.item)
+        assertEquals("queued-old", terminal.replacedPending)
+        assertEquals("goodbye-next", gate.completeActive())
+    }
+
+    @Test
+    fun `meeting transcript removes displaced queued entry cleanly`() {
+        val chat = MeetingTranscript()
+        chat.onCallerWords("At gate", elapsedMs = 500)
+        val (firstId, _) = chat.addReply("Coming", elapsedMs = 1_000, initialState = MeetingTranscript.ReplyState.Speaking)
+        val (queuedId, _) = chat.addReply("Wait", elapsedMs = 1_500, initialState = MeetingTranscript.ReplyState.Queued)
+        val afterRemove = chat.removeEntry(queuedId)
+        assertEquals(2, afterRemove.size)
+        assertTrue(afterRemove.any { it.id == firstId })
+        assertFalse(afterRemove.any { it.id == queuedId })
+    }
 }

@@ -85,6 +85,7 @@ object Cleanup {
                 app.contentResolver.delete(rec.uri, null, null)
                 notes.forget(rec.id)
                 Callers.forget(app, rec.id)
+                UiPrefs.markPlayed(app, rec.id)
                 deleted += rec.id
             } catch (_: SecurityException) {
                 // Created by an earlier install: needs OS confirmation on Android 11+.
@@ -105,6 +106,7 @@ object Cleanup {
         confirmed.forEach { rec ->
             notes.forget(rec.id)
             Callers.forget(app, rec.id)
+            UiPrefs.markPlayed(app, rec.id)
         }
         RecordingsProvider.changed(app)
     }

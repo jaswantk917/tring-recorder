@@ -6,6 +6,7 @@ import java.util.Locale
 
 enum class CallFilter(val label: String) {
     All("All"),
+    TapTalk("Tap & Talk"),
     Messages("Messages"),
     Screened("Screened"),
     Long("Long"),
@@ -14,6 +15,8 @@ enum class CallFilter(val label: String) {
 /** Cached per-call notes loaded off the main thread for fast rows and instant search. */
 data class CallMeta(
     val isMessage: Boolean = false,
+    val isTapTalk: Boolean = false,
+    val unplayed: Boolean = false,
     val summary: String? = null,
     val gist: String? = null,
     val transcriptText: String? = null,
@@ -63,6 +66,7 @@ object CallSearch {
     ): Boolean {
         val matchesFilter = when (filter) {
             CallFilter.All -> true
+            CallFilter.TapTalk -> meta?.isTapTalk == true
             CallFilter.Messages -> meta?.isMessage == true
             CallFilter.Screened -> how?.startsWith("Screened", ignoreCase = true) == true
             CallFilter.Long -> durationMs >= LONG_CALL_MS
@@ -84,7 +88,8 @@ object CallSearch {
     }
 
     /** Short call-kind prefix shown beside duration on each call row. */
-    fun callKindLabel(how: String?, isMessage: Boolean): String? = when {
+    fun callKindLabel(how: String?, isMessage: Boolean, isTapTalk: Boolean = false): String? = when {
+        isTapTalk -> "Tap & Talk"
         isMessage -> "Message"
         how == null -> null
         how.equals("You called", ignoreCase = true) -> "You called"

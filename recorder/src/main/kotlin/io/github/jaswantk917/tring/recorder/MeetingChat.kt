@@ -95,6 +95,12 @@ class MeetingTranscript {
     }
 
     @Synchronized
+    fun removeEntry(id: Long): List<Entry> {
+        entries.removeAll { it.id == id }
+        return entries.toList()
+    }
+
+    @Synchronized
     fun hasUserReplies(): Boolean = entries.any { it is Entry.You }
 
     /**
@@ -118,6 +124,12 @@ class MeetingTranscript {
  */
 internal class ReplyGate<T> {
     enum class Result { StartNow, QueuedNext, Full }
+
+    data class TerminalSubmission<T>(
+        val result: Result,
+        val item: T,
+        val replacedPending: T? = null,
+    )
 
     private var active: T? = null
     private var pending: T? = null
@@ -151,6 +163,22 @@ internal class ReplyGate<T> {
             Result.QueuedNext to item
         }
         else -> Result.Full to null
+    }
+
+    /**
+     * Registers a terminal action (such as "Say goodbye & end") that must never be dropped by a
+     * full queue: starts immediately if idle, or replaces any not-yet-started pending reply.
+     */
+    @Synchronized
+    fun submitTerminal(create: (queued: Boolean) -> T): TerminalSubmission<T> = if (active == null) {
+        val item = create(false)
+        active = item
+        TerminalSubmission(Result.StartNow, item, replacedPending = null)
+    } else {
+        val replaced = pending
+        val item = create(true)
+        pending = item
+        TerminalSubmission(Result.QueuedNext, item, replacedPending = replaced)
     }
 
     /** Marks the active item finished and promotes any single pending item to active. */

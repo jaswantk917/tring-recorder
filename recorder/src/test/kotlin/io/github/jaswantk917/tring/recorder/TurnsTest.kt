@@ -1,6 +1,7 @@
 package io.github.jaswantk917.tring.recorder
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -65,5 +66,31 @@ class TurnsTest {
     fun `no screening, the call's turns are unchanged`() {
         val call = listOf(Turn(0, 900, them = false))
         assertEquals(call, Turns.withLead(0, call))
+    }
+
+    @Test
+    fun `fromPcm produces empty turns on pure silence and real turns on speech bursts`() {
+        val silence = Pcm.bytes(Pcm.silence(2_000))
+        assertEquals(emptyList<Turn>(), Turns.fromPcm(silence))
+
+        // 1s silence + 1s voice tone + 1.2s silence + 1s voice tone + 0.8s silence = 5s total
+        val tone = ShortArray(Pcm.RATE) { i -> (6_000 * kotlin.math.sin(2 * kotlin.math.PI * 440 * i / Pcm.RATE)).toInt().toShort() }
+        val raw = Pcm.silence(1_000) + tone + Pcm.silence(1_200) + tone + Pcm.silence(800)
+        val turns = Turns.fromPcm(Pcm.bytes(raw), them = true)
+
+        assertEquals(2, turns.size)
+        assertEquals(listOf(true, true), turns.map { it.them })
+        val bars = Timeline.bars(turns, lengthMs = 5_000, count = 25)
+        // Waveform must rise during speech bursts and drop to rest in silence (not flat)
+        assertTrue("expected non-flat waveform", bars.max() > 0.6f && bars.min() == 0.1f)
+    }
+
+    @Test
+    fun `fromPcm detects continuous speech without getting suppressed by adaptive noise floor`() {
+        val continuous = ShortArray(Pcm.RATE * 2) { i -> (4_500 * kotlin.math.sin(2 * kotlin.math.PI * 300 * i / Pcm.RATE)).toInt().toShort() }
+        val turns = Turns.fromPcm(Pcm.bytes(continuous), them = true)
+        assertEquals(1, turns.size)
+        assertEquals(0, turns[0].startMs)
+        assertEquals(2_000, turns[0].endMs)
     }
 }

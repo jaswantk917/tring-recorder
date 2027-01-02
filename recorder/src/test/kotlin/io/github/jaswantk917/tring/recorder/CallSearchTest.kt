@@ -56,6 +56,18 @@ class CallSearchTest {
             how = "You picked up",
             meta = CallMeta(isMessage = false, summary = "• Diwali plans"),
         ),
+        FakeCall(
+            id = 5,
+            who = "Swiggy delivery",
+            durationMs = 35_000L,
+            how = null,
+            meta = CallMeta(
+                isMessage = false,
+                isTapTalk = true,
+                summary = "• Left order with guard",
+                transcriptText = "Sir order at gate You: Please leave with guard",
+            ),
+        ),
     )
 
     private fun runFilter(query: String, filter: CallFilter): List<Long> {
@@ -65,7 +77,8 @@ class CallSearchTest {
 
     @Test
     fun filtersByCategory() {
-        assertEquals(listOf(1L, 2L, 3L, 4L), runFilter("", CallFilter.All))
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), runFilter("", CallFilter.All))
+        assertEquals(listOf(5L), runFilter("", CallFilter.TapTalk))
         assertEquals(listOf(2L), runFilter("", CallFilter.Messages))
         assertEquals(listOf(3L), runFilter("", CallFilter.Screened))
         assertEquals(listOf(1L, 3L), runFilter("", CallFilter.Long))
@@ -79,11 +92,15 @@ class CallSearchTest {
         assertEquals(listOf(1L), runFilter("पहुँच", CallFilter.All))
         assertEquals(listOf(3L), runFilter("credit card", CallFilter.Screened))
         assertEquals(emptyList<Long>(), runFilter("credit card", CallFilter.Messages))
+        assertEquals(listOf(5L), runFilter("guard", CallFilter.TapTalk))
+        assertEquals(emptyList<Long>(), runFilter("guard", CallFilter.Messages))
         assertEquals(listOf(1L), runFilter("asha bill", CallFilter.Long))
     }
 
     @Test
     fun callKindLabelsAreConciseAndAccurate() {
+        assertEquals("Tap & Talk", CallSearch.callKindLabel(null, isMessage = false, isTapTalk = true))
+        assertEquals("Tap & Talk", CallSearch.callKindLabel(null, isMessage = true, isTapTalk = true))
         assertEquals("Message", CallSearch.callKindLabel(null, isMessage = true))
         assertEquals("Message", CallSearch.callKindLabel("You picked up", isMessage = true))
         assertEquals("You called", CallSearch.callKindLabel("You called", isMessage = false))

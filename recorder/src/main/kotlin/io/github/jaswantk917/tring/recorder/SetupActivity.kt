@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Voicemail
 import androidx.compose.material3.AlertDialog
@@ -219,7 +220,10 @@ internal fun SetupPage(
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
 
-                LookSection()
+                LookSection(
+                    expanded = expandedKey == "font",
+                    onToggleFont = { expandedKey = if (expandedKey == "font") null else "font" },
+                )
                 TringCompanionSection(resumed)
                 RecordingSection(mic = mic, notes = notes, notifySaved = notifySaved, contacts = contacts, service = service, ask = ask, open = ::open)
                 ScreeningSection(resumed = resumed, mic = mic, ask = ask, open = ::open)
@@ -345,11 +349,15 @@ internal fun SetupPage(
 }
 
 @Composable
-private fun LookSection() {
+private fun LookSection(
+    expanded: Boolean,
+    onToggleFont: () -> Unit,
+) {
     val context = LocalContext.current
     val darkMode by UiPrefs.darkMode.collectAsState()
     val palette by UiPrefs.palette.collectAsState()
     val amoled by UiPrefs.amoled.collectAsState()
+    val font by UiPrefs.font.collectAsState()
     val blur by UiPrefs.blur.collectAsState()
 
     val showPureBlack = darkMode != DarkMode.LIGHT
@@ -384,6 +392,22 @@ private fun LookSection() {
                 onChange = { UiPrefs.setAmoled(context, it) },
             )
         }
+
+        SettingsChoiceRow(
+            icon = Icons.Rounded.TextFields,
+            title = "Font",
+            selected = font,
+            options = AppFont.entries,
+            valueLabel = { it.label },
+            optionLabel = { it.label },
+            expanded = expanded,
+            position = CardPosition.MIDDLE,
+            onToggleExpand = onToggleFont,
+            onSelect = { next ->
+                UiPrefs.setFont(context, next)
+                onToggleFont()
+            },
+        )
 
         SettingsSwitchRow(
             icon = Icons.Rounded.BlurOn,

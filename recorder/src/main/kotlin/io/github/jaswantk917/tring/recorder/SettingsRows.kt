@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -141,6 +142,10 @@ internal fun SettingsGroup(
 }
 
 @Composable
+internal fun amoledCardBorder(): BorderStroke? =
+    if (LocalAmoled.current) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)) else null
+
+@Composable
 internal fun SettingsCard(
     position: CardPosition,
     modifier: Modifier = Modifier,
@@ -150,6 +155,7 @@ internal fun SettingsCard(
     Surface(
         color = containerColor,
         shape = cardShape(position),
+        border = amoledCardBorder(),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -176,6 +182,7 @@ internal fun SettingsSwitchRow(
     Surface(
         color = containerColor,
         shape = cardShape(position),
+        border = amoledCardBorder(),
         modifier = modifier.fillMaxWidth().rowPressScale(press),
     ) {
         Row(
@@ -261,6 +268,7 @@ internal fun <T> SettingsChoiceRow(
     Surface(
         color = containerColor,
         shape = cardShape(position),
+        border = amoledCardBorder(),
         modifier = modifier
             .fillMaxWidth()
             .then(if (enabled) Modifier.rowPressScale(press) else Modifier),
@@ -411,6 +419,7 @@ internal fun SettingsActionRow(
     Surface(
         color = containerColor,
         shape = cardShape(position),
+        border = amoledCardBorder(),
         modifier = modifier
             .fillMaxWidth()
             .then(if (enabled) Modifier.rowPressScale(press) else Modifier),
@@ -502,6 +511,7 @@ internal fun SettingsInfoRow(
     Surface(
         color = containerColor,
         shape = cardShape(position),
+        border = amoledCardBorder(),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
