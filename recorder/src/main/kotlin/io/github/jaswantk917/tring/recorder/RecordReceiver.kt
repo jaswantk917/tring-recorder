@@ -9,9 +9,9 @@ import android.util.Log
 import kotlin.concurrent.thread
 
 /**
- * Receives Tring's explicit [RecordingEngine.ACTION_RECORD] broadcasts even when the optional
- * Accessibility fallback service is completely off, keeping Shizuku recording free of banking
- * and UPI Accessibility blocks.
+ * Receives Tring's explicit [RecordingEngine.ACTION_RECORD] broadcasts and dispatches
+ * two-sided Shizuku call recording through [RecordService] (with a `goAsync` fallback if
+ * background foreground-service start is restricted).
  */
 class RecordReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -39,7 +39,7 @@ class RecordReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 thread(name = "record-fallback") {
                     try {
-                        RecordingEngine.start(app, request, fromAccessibility = false)
+                        RecordingEngine.start(app, request)
                     } finally {
                         pending?.finish()
                     }

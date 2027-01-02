@@ -42,7 +42,7 @@ class OnboardingScreensTest {
     }
 
     @Test
-    fun altStoreFourStepOnboardingWithTringInstallLinks() {
+    fun altStoreThreeStepOnboardingWithTringInstallLinks() {
         rule.runOnUiThread {
             rule.activity.setShowWhenLocked(true)
             rule.activity.setTurnScreenOn(true)
@@ -54,7 +54,6 @@ class OnboardingScreensTest {
             micGranted = false,
             notificationsGranted = false,
             contactsGranted = false,
-            accessibilityOn = false,
             shizukuInstalled = false,
             shizukuStatus = Shell.Status.NotRunning,
         )
@@ -84,22 +83,13 @@ class OnboardingScreensTest {
         rule.onNodeWithText("Skip for now").performClick()
         rule.mainClock.autoAdvance = true
         rule.waitForIdle()
-        rule.onNodeWithText("Turn on call recording").assertIsDisplayed()
-        rule.mainClock.autoAdvance = false
-        snap("tringpp-onboard-3-recording")
-        rule.mainClock.autoAdvance = true
-        rule.onNodeWithText("Accessibility greyed out?").performScrollTo().assertIsDisplayed()
-        assertClearOfNavBar("Set up later")
-        rule.mainClock.autoAdvance = false
-        snap("tringpp-onboard-3-recording-scroll")
-
-        rule.onNodeWithText("Set up later").performClick()
-        rule.mainClock.autoAdvance = true
-        rule.waitForIdle()
-        rule.onNodeWithText("Unlock AI call assist").assertIsDisplayed()
+        rule.onNodeWithText("Connect Shizuku").assertIsDisplayed()
+        rule.onNodeWithText("Install Shizuku").assertIsDisplayed()
+        rule.onNodeWithText("Allow Tring++ in Shizuku").assertIsDisplayed()
+        rule.onNodeWithText("Contacts").performScrollTo().assertIsDisplayed()
         assertClearOfNavBar("Finish (set up Shizuku later)")
         rule.mainClock.autoAdvance = false
-        snap("tringpp-onboard-4-shizuku")
+        snap("tringpp-onboard-3-shizuku")
     }
 
     @Test
@@ -115,7 +105,6 @@ class OnboardingScreensTest {
             micGranted = true,
             notificationsGranted = true,
             contactsGranted = true,
-            accessibilityOn = true,
             shizukuInstalled = true,
             shizukuStatus = Shell.Status.Ready,
         )

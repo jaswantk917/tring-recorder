@@ -7,28 +7,18 @@ import org.junit.Test
 class SetupReadinessTest {
 
     @Test
-    fun `isRecordingReady covers every combination of Shizuku, Microphone, and Accessibility`() {
-        // Shizuku alone makes call recording ready even when Accessibility and Mic are completely off
-        assertTrue(isRecordingReady(shizukuReady = true, micGranted = false, accessibilityOn = false))
-        assertTrue(isRecordingReady(shizukuReady = true, micGranted = true, accessibilityOn = false))
-        assertTrue(isRecordingReady(shizukuReady = true, micGranted = false, accessibilityOn = true))
-        assertTrue(isRecordingReady(shizukuReady = true, micGranted = true, accessibilityOn = true))
-
-        // Without Shizuku, both Microphone and Accessibility are required for the fallback path
-        assertTrue(isRecordingReady(shizukuReady = false, micGranted = true, accessibilityOn = true))
-        assertFalse(isRecordingReady(shizukuReady = false, micGranted = true, accessibilityOn = false))
-        assertFalse(isRecordingReady(shizukuReady = false, micGranted = false, accessibilityOn = true))
-        assertFalse(isRecordingReady(shizukuReady = false, micGranted = false, accessibilityOn = false))
+    fun `isRecordingReady depends solely on Shizuku readiness`() {
+        assertTrue(isRecordingReady(shizukuReady = true))
+        assertFalse(isRecordingReady(shizukuReady = false))
     }
 
     @Test
-    fun `RecorderOnboardingState is ready through Shizuku alone without Accessibility or Mic`() {
+    fun `RecorderOnboardingState is ready through Shizuku alone without Mic`() {
         val shizukuOnly = RecorderOnboardingState(
             tringInstalled = true,
             micGranted = false,
             notificationsGranted = false,
             contactsGranted = false,
-            accessibilityOn = false,
             shizukuInstalled = true,
             shizukuStatus = Shell.Status.Ready,
         )
@@ -37,7 +27,7 @@ class SetupReadinessTest {
     }
 
     @Test
-    fun `RecorderOnboardingState requires Mic and Accessibility when Shizuku is not ready`() {
+    fun `RecorderOnboardingState is not ready whenever Shizuku is not Ready regardless of Mic`() {
         val nonReadyStatuses = listOf(
             Shell.Status.NotRunning,
             Shell.Status.NeedsPermission,
@@ -45,28 +35,19 @@ class SetupReadinessTest {
             Shell.Status.NoCallAudio,
         )
         for (status in nonReadyStatuses) {
-            val neither = RecorderOnboardingState(
+            val state = RecorderOnboardingState(
                 tringInstalled = true,
                 micGranted = false,
                 notificationsGranted = true,
                 contactsGranted = true,
-                accessibilityOn = false,
                 shizukuInstalled = true,
                 shizukuStatus = status,
             )
-            assertFalse("status=$status should not be shizukuReady", neither.shizukuReady)
-            assertFalse("status=$status with no mic/accessibility should not be ready", neither.recordingReady)
+            assertFalse("status=$status should not be shizukuReady", state.shizukuReady)
+            assertFalse("status=$status without mic should not be ready", state.recordingReady)
             assertFalse(
-                "status=$status with mic only should not be ready",
-                neither.copy(micGranted = true).recordingReady,
-            )
-            assertFalse(
-                "status=$status with accessibility only should not be ready",
-                neither.copy(accessibilityOn = true).recordingReady,
-            )
-            assertTrue(
-                "status=$status with mic + accessibility fallback should be ready",
-                neither.copy(micGranted = true, accessibilityOn = true).recordingReady,
+                "status=$status with mic granted should still not be ready without Shizuku",
+                state.copy(micGranted = true).recordingReady,
             )
         }
     }

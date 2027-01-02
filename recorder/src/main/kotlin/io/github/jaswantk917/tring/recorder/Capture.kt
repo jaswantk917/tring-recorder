@@ -35,7 +35,7 @@ import kotlin.concurrent.thread
  * first five minutes), both in the app's own folder that a computer can read over USB, so a bad
  * recording can be traced and the processing replayed on it.
  */
-@SuppressLint("MissingPermission") // CallRecorder checks RECORD_AUDIO before starting
+@SuppressLint("MissingPermission") // caller checks RECORD_AUDIO before starting
 class Capture(private val scratch: File, private val keep: File? = null, private val stats: File? = null, private var channels: Int = 1) {
     @Volatile private var running = true
     private lateinit var worker: Thread
@@ -68,8 +68,7 @@ class Capture(private val scratch: File, private val keep: File? = null, private
     }
 
     private fun open(): AudioRecord? {
-        // during a call Android feeds an Accessibility service real sound only from VOICE_RECOGNITION;
-        // UNPROCESSED and MIC open fine and then record pure silence (Pixel 9, Android 17, 2026-11-21)
+        // VOICE_RECOGNITION avoids silence on devices where UNPROCESSED and MIC mute during calls
         for (source in listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)) {
             for (mask in listOf(AudioFormat.CHANNEL_IN_STEREO, AudioFormat.CHANNEL_IN_MONO)) {
                 val record = runCatching {

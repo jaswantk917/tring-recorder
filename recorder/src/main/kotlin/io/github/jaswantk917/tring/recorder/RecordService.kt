@@ -15,9 +15,9 @@ import android.os.Looper
 import android.util.Log
 
 /**
- * Lightweight foreground service hosting Shizuku call recording and background mixdown when
- * AccessibilityService is turned off. Immediately elevates to foreground on [onStartCommand]
- * and calls [stopSelf] cleanly once recording stops and mixdown completes (or startup fails).
+ * Lightweight foreground service hosting Shizuku call recording and background mixdown.
+ * Immediately elevates to foreground on [onStartCommand] and calls [stopSelf] cleanly once
+ * recording stops and mixdown completes (or startup fails).
  */
 class RecordService : Service(), RecordingEngine.Host {
     private val main = Handler(Looper.getMainLooper())
@@ -40,7 +40,7 @@ class RecordService : Service(), RecordingEngine.Host {
         }
 
         val request = RecordingEngine.parseRequest(intent)
-        RecordingEngine.startAsync(applicationContext, request, fromAccessibility = false)
+        RecordingEngine.startAsync(applicationContext, request)
         return START_NOT_STICKY
     }
 

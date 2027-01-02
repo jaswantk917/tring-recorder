@@ -13,92 +13,6 @@ import kotlin.concurrent.thread
 
 class RecordingEngineTest {
     @Test
-    fun `Shizuku is preferred over Accessibility when both are ready`() {
-        val plan = RecordingEngine.planBackends(
-            shizukuAvailable = true,
-            accessibilityConnected = true,
-            fromAccessibility = true,
-            micPermissionGranted = true,
-        )
-        assertEquals(listOf(RecordingEngine.Backend.Shizuku, RecordingEngine.Backend.Accessibility), plan)
-    }
-
-    @Test
-    fun `Shizuku works with Accessibility off and without microphone permission`() {
-        val plan = RecordingEngine.planBackends(
-            shizukuAvailable = true,
-            accessibilityConnected = false,
-            fromAccessibility = false,
-            micPermissionGranted = false,
-        )
-        assertEquals(listOf(RecordingEngine.Backend.Shizuku), plan)
-    }
-
-    @Test
-    fun `Shizuku skips Accessibility fallback when microphone permission is missing`() {
-        val plan = RecordingEngine.planBackends(
-            shizukuAvailable = true,
-            accessibilityConnected = true,
-            fromAccessibility = true,
-            micPermissionGranted = false,
-        )
-        assertEquals(listOf(RecordingEngine.Backend.Shizuku), plan)
-    }
-
-    @Test
-    fun `falls back to Accessibility when Shizuku is unavailable and Accessibility is connected with mic`() {
-        val plan = RecordingEngine.planBackends(
-            shizukuAvailable = false,
-            accessibilityConnected = true,
-            fromAccessibility = false,
-            micPermissionGranted = true,
-        )
-        assertEquals(listOf(RecordingEngine.Backend.Accessibility), plan)
-    }
-
-    @Test
-    fun `falls back to Accessibility when invoked directly from CallRecorder with mic granted`() {
-        val plan = RecordingEngine.planBackends(
-            shizukuAvailable = false,
-            accessibilityConnected = false,
-            fromAccessibility = true,
-            micPermissionGranted = true,
-        )
-        assertEquals(listOf(RecordingEngine.Backend.Accessibility), plan)
-    }
-
-    @Test
-    fun `returns empty plan (NeedsSetup) when neither Shizuku nor Accessibility is ready`() {
-        assertEquals(
-            emptyList<RecordingEngine.Backend>(),
-            RecordingEngine.planBackends(
-                shizukuAvailable = false,
-                accessibilityConnected = false,
-                fromAccessibility = false,
-                micPermissionGranted = false,
-            ),
-        )
-        assertEquals(
-            emptyList<RecordingEngine.Backend>(),
-            RecordingEngine.planBackends(
-                shizukuAvailable = false,
-                accessibilityConnected = false,
-                fromAccessibility = false,
-                micPermissionGranted = true,
-            ),
-        )
-        assertEquals(
-            emptyList<RecordingEngine.Backend>(),
-            RecordingEngine.planBackends(
-                shizukuAvailable = false,
-                accessibilityConnected = true,
-                fromAccessibility = true,
-                micPermissionGranted = false,
-            ),
-        )
-    }
-
-    @Test
     fun `deduplication blocks second start while Starting and replies AlreadyRecording while Recording`() {
         val guard = RecordingEngine.SessionGuard<String>()
         assertEquals(RecordingEngine.Phase.Idle, guard.currentPhase())
@@ -110,10 +24,10 @@ class RecordingEngineTest {
         assertEquals(RecordingEngine.Phase.Starting, guard.currentPhase())
         assertTrue(guard.isBusy())
 
-        // Duplicate broadcast (e.g. both RecordReceiver and CallRecorder firing) while Starting
+        // Duplicate broadcast while Starting is ignored cleanly
         assertEquals(RecordingEngine.BeginResult.AlreadyStarting, guard.tryBegin())
 
-        assertTrue(guard.completeStart(sessionId, "call-1", RecordingEngine.Backend.Shizuku))
+        assertTrue(guard.completeStart(sessionId, "call-1"))
         assertEquals(RecordingEngine.Phase.Recording, guard.currentPhase())
 
         // Duplicate broadcast while Recording replies idempotently without starting a second take
@@ -131,7 +45,7 @@ class RecordingEngineTest {
         assertTrue(stopped.becameIdle)
         assertEquals(RecordingEngine.Phase.Idle, guard.currentPhase())
         assertFalse(guard.isStarting(sessionId))
-        assertFalse(guard.completeStart(sessionId, "stale-take", RecordingEngine.Backend.Shizuku))
+        assertFalse(guard.completeStart(sessionId, "stale-take"))
         assertEquals(RecordingEngine.Phase.Idle, guard.currentPhase())
     }
 
@@ -139,7 +53,7 @@ class RecordingEngineTest {
     fun `stop during Recording tracks mixdown and allows next call to start before mixdown finishes`() {
         val guard = RecordingEngine.SessionGuard<String>()
         val s1 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
-        assertTrue(guard.completeStart(s1, "call-1", RecordingEngine.Backend.Shizuku))
+        assertTrue(guard.completeStart(s1, "call-1"))
 
         val stop1 = guard.stop()
         assertEquals("call-1", stop1.take)
@@ -151,7 +65,7 @@ class RecordingEngineTest {
 
         // Call-2 starts while call-1's mixdown is still running
         val s2 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
-        assertTrue(guard.completeStart(s2, "call-2", RecordingEngine.Backend.Shizuku))
+        assertTrue(guard.completeStart(s2, "call-2"))
 
         // Call-1 finishes mixdown: engine is STILL busy because call-2 is recording
         assertFalse(guard.finishMixdown())
@@ -166,26 +80,42 @@ class RecordingEngineTest {
     }
 
     @Test
-    fun `Accessibility destroy stops Accessibility recording but leaves Shizuku recording untouched`() {
+    fun `abortStart returns to Idle and reports idle only when no mixdown is running`() {
         val guard = RecordingEngine.SessionGuard<String>()
         val s1 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
-        assertTrue(guard.completeStart(s1, "shizuku-call", RecordingEngine.Backend.Shizuku))
-
-        val ignored = guard.stop(recordCommandSeq = false, onlyBackend = RecordingEngine.Backend.Accessibility)
-        assertNull(ignored.take)
-        assertEquals(RecordingEngine.Phase.Recording, guard.currentPhase())
-
-        // Stop the Shizuku call normally
-        assertEquals("shizuku-call", guard.stop().take)
-        assertTrue(guard.finishMixdown())
-
-        // Now start an Accessibility fallback call
-        val s2 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
-        assertTrue(guard.completeStart(s2, "acc-call", RecordingEngine.Backend.Accessibility))
-
-        val stopped = guard.stop(recordCommandSeq = false, onlyBackend = RecordingEngine.Backend.Accessibility)
-        assertEquals("acc-call", stopped.take)
+        assertTrue(guard.abortStart(s1))
         assertEquals(RecordingEngine.Phase.Idle, guard.currentPhase())
+        assertFalse(guard.isBusy())
+
+        // Start call-1 and enter mixdown, then abort call-2 startup
+        val s2 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
+        assertTrue(guard.completeStart(s2, "call-1"))
+        assertEquals("call-1", guard.stop().take)
+
+        val s3 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
+        assertFalse(guard.abortStart(s3))
+        assertTrue(guard.isBusy())
+        assertTrue(guard.finishMixdown())
+        assertFalse(guard.isBusy())
+    }
+
+    @Test
+    fun `stop while Idle is a no-op and stays busy while mixdown runs`() {
+        val guard = RecordingEngine.SessionGuard<String>()
+        val idleStop = guard.stop()
+        assertNull(idleStop.take)
+        assertFalse(idleStop.cancelledStarting)
+        assertTrue(idleStop.becameIdle)
+
+        val s1 = (guard.tryBegin() as RecordingEngine.BeginResult.Proceed).sessionId
+        assertTrue(guard.completeStart(s1, "call-1"))
+        assertEquals("call-1", guard.stop().take)
+
+        val duringMixdown = guard.stop()
+        assertNull(duringMixdown.take)
+        assertFalse(duringMixdown.cancelledStarting)
+        assertFalse(duringMixdown.becameIdle)
+        assertTrue(guard.finishMixdown())
     }
 
     @Test
@@ -250,11 +180,5 @@ class RecordingEngineTest {
         assertEquals("recording", RecordingEngine.STATE_RECORDING)
         assertEquals("off", RecordingEngine.STATE_OFF)
         assertEquals("needs_setup", RecordingEngine.STATE_NEEDS_SETUP)
-
-        assertEquals(RecordingEngine.ACTION_RECORD, CallRecorder.ACTION_RECORD)
-        assertEquals(RecordingEngine.ACTION_STATE, CallRecorder.ACTION_STATE)
-        assertEquals(RecordingEngine.STATE_RECORDING, CallRecorder.STATE_RECORDING)
-        assertEquals(RecordingEngine.STATE_OFF, CallRecorder.STATE_OFF)
-        assertEquals(RecordingEngine.STATE_NEEDS_SETUP, CallRecorder.STATE_NEEDS_SETUP)
     }
 }

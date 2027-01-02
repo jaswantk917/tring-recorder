@@ -74,7 +74,6 @@
             </intent-filter>
         </service>
 
-        <!-- an Accessibility service is the only kind of app Android lets use the microphone during a call -->
         <!-- ONNX Runtime's telemetry (device details and an id, uploaded): never, the recorder keeps everything on the phone -->
         <provider
             android:name="ai.onnxruntime.TelemetryInitializer"
@@ -88,7 +87,7 @@
             android:foregroundServiceType="dataSync|mediaProcessing"
             android:process=":indic" />
 
-        <!-- receives Tring's explicit RECORD broadcasts even when the Accessibility fallback is off -->
+        <!-- receives Tring's explicit RECORD broadcasts -->
         <receiver
             android:name=".RecordReceiver"
             android:exported="true">
@@ -97,24 +96,11 @@
             </intent-filter>
         </receiver>
 
-        <!-- runs Shizuku call recording and mixdown without AccessibilityService -->
+        <!-- runs two-sided Shizuku call recording and mixdown -->
         <service
             android:name=".RecordService"
             android:exported="false"
             android:foregroundServiceType="phoneCall|dataSync" />
-
-        <service
-            android:name=".CallRecorder"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/call_recorder" />
-        </service>
 
         <!-- answers a stranger silently, only when Tring hands the call over -->
         <service

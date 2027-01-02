@@ -25,7 +25,7 @@ import kotlin.math.sqrt
 
 /**
  * Records two-sided call audio piped from [ShellService] (running as `com.android.shell` through
- * Shizuku) without needing an AccessibilityService or `RECORD_AUDIO`.
+ * Shizuku) without needing `RECORD_AUDIO`.
  *
  * The pipe starts with a 16-byte little-endian `"TRCR"` header declaring which capture strategy and
  * channel layout [ShellService] opened:

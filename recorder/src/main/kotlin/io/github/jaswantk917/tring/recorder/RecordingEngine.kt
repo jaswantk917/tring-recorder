@@ -19,7 +19,6 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.RequiresApi
 import java.io.File
-import java.io.FileDescriptor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,16 +26,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * Process-wide call recording engine shared by [RecordService] (Shizuku, Accessibility off)
- * and [CallRecorder] (optional Accessibility fallback).
+ * Process-wide call recording engine hosted by [RecordService] (or [RecordReceiver]'s `goAsync`
+ * fallback when foreground-service start is blocked).
  *
- * Owns backend selection (preferring Shizuku [LineCapture] over Accessibility [Capture]),
- * strict deduplication across simultaneous broadcasts, audio-mode tracking, MediaStore
- * publishing, notifications, and startup recovery.
+ * Owns Shizuku [LineCapture] recording, strict deduplication across broadcasts, audio-mode
+ * tracking, MediaStore publishing, notifications, and startup recovery.
  */
 object RecordingEngine {
-    enum class Backend { Shizuku, Accessibility }
-
     enum class Phase { Idle, Starting, Recording }
 
     data class Request(
@@ -62,9 +58,9 @@ object RecordingEngine {
     }
 
     /**
-     * Thread-safe state machine guaranteeing at most one active recording across simultaneous
-     * [RecordReceiver] and [CallRecorder] broadcasts, clean cancellation if [stop] arrives mid-start,
-     * and mixdown tracking so [RecordService] stays alive until background mixdown completes.
+     * Thread-safe state machine guaranteeing at most one active recording across duplicate
+     * [RecordReceiver] broadcasts, clean cancellation if [stop] arrives mid-start, and mixdown
+     * tracking so [RecordService] stays alive until background mixdown completes.
      */
     internal class SessionGuard<T : Any> {
         data class StopResult<T>(
@@ -77,7 +73,6 @@ object RecordingEngine {
         private var phase: Phase = Phase.Idle
         private var currentSessionId: Long = 0L
         private var activeTake: T? = null
-        private var activeBackend: Backend? = null
         private var activeMixdowns: Int = 0
         private var commandSeq: Long = 0L
         private var lastStopSeq: Long = 0L
@@ -105,11 +100,10 @@ object RecordingEngine {
             }
         }
 
-        fun completeStart(sessionId: Long, take: T, backend: Backend): Boolean = synchronized(lock) {
+        fun completeStart(sessionId: Long, take: T): Boolean = synchronized(lock) {
             if (phase != Phase.Starting || currentSessionId != sessionId) return false
             phase = Phase.Recording
             activeTake = take
-            activeBackend = backend
             true
         }
 
@@ -120,7 +114,7 @@ object RecordingEngine {
             phase == Phase.Idle && activeMixdowns == 0
         }
 
-        fun stop(recordCommandSeq: Boolean = true, onlyBackend: Backend? = null): StopResult<T> = synchronized(lock) {
+        fun stop(recordCommandSeq: Boolean = true): StopResult<T> = synchronized(lock) {
             if (recordCommandSeq) {
                 lastStopSeq = ++commandSeq
             }
@@ -131,10 +125,6 @@ object RecordingEngine {
                     becameIdle = activeMixdowns == 0,
                 )
                 Phase.Starting -> {
-                    if (onlyBackend != null) {
-                        // Backend isn't chosen yet; don't cancel a Shizuku start when Accessibility unbinds.
-                        return StopResult(take = null, cancelledStarting = false, becameIdle = false)
-                    }
                     phase = Phase.Idle
                     currentSessionId++
                     StopResult(
@@ -144,12 +134,8 @@ object RecordingEngine {
                     )
                 }
                 Phase.Recording -> {
-                    if (onlyBackend != null && activeBackend != onlyBackend) {
-                        return StopResult(take = null, cancelledStarting = false, becameIdle = false)
-                    }
                     val take = activeTake
                     activeTake = null
-                    activeBackend = null
                     phase = Phase.Idle
                     if (take != null) activeMixdowns++
                     StopResult(
@@ -167,36 +153,15 @@ object RecordingEngine {
         }
     }
 
-    private sealed interface CaptureHandle {
-        val backend: Backend
-        fun finish(output: FileDescriptor, turns: File?, lead: ShortArray?, onStep: (Capture.Step) -> Unit): Boolean
-        fun cancel()
-
-        class Shizuku(private val capture: LineCapture, private val shell: IScreenShell) : CaptureHandle {
-            override val backend: Backend = Backend.Shizuku
-            override fun finish(output: FileDescriptor, turns: File?, lead: ShortArray?, onStep: (Capture.Step) -> Unit): Boolean =
-                capture.finish(output, shell, turns, lead, onStep)
-            override fun cancel() = capture.cancel(shell)
-        }
-
-        class Accessibility(private val capture: Capture) : CaptureHandle {
-            override val backend: Backend = Backend.Accessibility
-            override fun finish(output: FileDescriptor, turns: File?, lead: ShortArray?, onStep: (Capture.Step) -> Unit): Boolean =
-                capture.finish(output, turns, lead, onStep)
-            override fun cancel() {
-                runCatching { capture.finish(FileDescriptor(), turns = null, lead = null) {} }
-            }
-        }
-    }
-
     /**
-     * One call's recording: its file in the media library, open for writing, and its active capture.
-     * Kept per call while mixing down so a long mixdown can outlast the next call's start safely.
+     * One call's recording: its file in the media library, open for writing, and its active Shizuku
+     * capture. Kept per call while mixing down so a long mixdown can outlast the next call's start safely.
      */
     private class Take(
         val uri: Uri,
         val output: ParcelFileDescriptor,
-        val handle: CaptureHandle,
+        val capture: LineCapture,
+        val shell: IScreenShell,
         val who: String,
         val startedAt: Long,
         val unregisterMode: () -> Unit,
@@ -207,24 +172,6 @@ object RecordingEngine {
     private val guard = SessionGuard<Take>()
     private val recovered = AtomicBoolean(false)
     @Volatile private var host: Host? = null
-
-    /**
-     * Pure backend priority planner:
-     * - Shizuku [LineCapture] is preferred whenever available (no Accessibility, no RECORD_AUDIO needed).
-     * - Accessibility [Capture] is included only when Accessibility is active AND RECORD_AUDIO is granted.
-     * - Empty list means neither backend is ready -> report [STATE_NEEDS_SETUP].
-     */
-    internal fun planBackends(
-        shizukuAvailable: Boolean,
-        accessibilityConnected: Boolean,
-        fromAccessibility: Boolean,
-        micPermissionGranted: Boolean,
-    ): List<Backend> {
-        val plan = ArrayList<Backend>(2)
-        if (shizukuAvailable) plan += Backend.Shizuku
-        if ((fromAccessibility || accessibilityConnected) && micPermissionGranted) plan += Backend.Accessibility
-        return plan
-    }
 
     internal fun isCallAudioMode(mode: Int): Boolean =
         mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
@@ -280,7 +227,7 @@ object RecordingEngine {
      * Starts recording off the main thread so [Shell.awaitService] and capture startup never block UI.
      * Deduplication happens synchronously before spawning the worker thread.
      */
-    fun startAsync(context: Context, request: Request, fromAccessibility: Boolean) {
+    fun startAsync(context: Context, request: Request) {
         val app = context.applicationContext
         when (val begin = guard.tryBegin()) {
             BeginResult.AlreadyRecording -> {
@@ -290,7 +237,7 @@ object RecordingEngine {
             BeginResult.AlreadyStarting -> return
             is BeginResult.Proceed -> {
                 thread(name = "record-start") {
-                    runStart(app, begin.sessionId, request, fromAccessibility)
+                    runStart(app, begin.sessionId, request)
                 }
             }
         }
@@ -300,7 +247,7 @@ object RecordingEngine {
      * Synchronous entry point for callers already off the main thread (such as [RecordReceiver]'s
      * goAsync fallback when startForegroundService is blocked).
      */
-    fun start(context: Context, request: Request, fromAccessibility: Boolean) {
+    fun start(context: Context, request: Request) {
         val app = context.applicationContext
         when (val begin = guard.tryBegin()) {
             BeginResult.AlreadyRecording -> {
@@ -308,19 +255,15 @@ object RecordingEngine {
                 return
             }
             BeginResult.AlreadyStarting -> return
-            is BeginResult.Proceed -> runStart(app, begin.sessionId, request, fromAccessibility)
+            is BeginResult.Proceed -> runStart(app, begin.sessionId, request)
         }
     }
 
-    fun stop(context: Context) = stopInternal(context.applicationContext, recordCommandSeq = true, onlyBackend = null)
+    fun stop(context: Context) = stopInternal(context.applicationContext)
 
-    /** Stops recording only if it is currently backed by Accessibility (leaves Shizuku calls running). */
-    internal fun onAccessibilityDestroyed(context: Context) =
-        stopInternal(context.applicationContext, recordCommandSeq = false, onlyBackend = Backend.Accessibility)
-
-    private fun runStart(app: Context, sessionId: Long, request: Request, fromAccessibility: Boolean) {
+    private fun runStart(app: Context, sessionId: Long, request: Request) {
         try {
-            runStartImpl(app, sessionId, request, fromAccessibility)
+            runStartImpl(app, sessionId, request)
         } catch (e: Exception) {
             Log.w(TAG, "unexpected failure starting recording", e)
             val becameIdle = guard.abortStart(sessionId)
@@ -329,7 +272,7 @@ object RecordingEngine {
         }
     }
 
-    private fun runStartImpl(app: Context, sessionId: Long, request: Request, fromAccessibility: Boolean) {
+    private fun runStartImpl(app: Context, sessionId: Long, request: Request) {
         ensureRecovered(app)
 
         if (!guard.isStarting(sessionId)) {
@@ -346,14 +289,7 @@ object RecordingEngine {
             return
         }
 
-        val micGranted = app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val plan = planBackends(
-            shizukuAvailable = shell != null,
-            accessibilityConnected = CallRecorder.connected,
-            fromAccessibility = fromAccessibility,
-            micPermissionGranted = micGranted,
-        )
-        if (plan.isEmpty()) {
+        if (shell == null) {
             val becameIdle = guard.abortStart(sessionId)
             report(app, STATE_NEEDS_SETUP)
             if (becameIdle) notifyIdleIfNeeded()
@@ -375,51 +311,21 @@ object RecordingEngine {
         val keep = own?.let { File(it, "last-call.pcm") }
         val stats = own?.let { File(it, "calls.log") }
 
-        var handle: CaptureHandle? = null
-        for (backend in plan) {
-            if (!guard.isStarting(sessionId)) break
-            runCatching { scratch.delete() }
-            handle = when (backend) {
-                Backend.Shizuku -> {
-                    val activeShell = shell ?: continue
-                    val line = LineCapture(scratch, keep = keep, stats = stats)
-                    val ok = runCatching { line.start(activeShell) }
-                        .onFailure { Log.w(TAG, "Shizuku LineCapture failed to start", it) }
-                        .getOrDefault(false)
-                    if (ok) {
-                        Log.i(TAG, "recording via Shizuku (${LineCapture.strategyLabel(line.strategy)})")
-                        CaptureHandle.Shizuku(line, activeShell)
-                    } else {
-                        Log.w(TAG, "Shizuku LineCapture unavailable, trying fallback if ready")
-                        null
-                    }
-                }
-                Backend.Accessibility -> {
-                    val mic = Capture(scratch, keep = keep, stats = stats)
-                    val ok = runCatching { mic.start() }
-                        .onFailure { Log.w(TAG, "Accessibility Capture failed to start", it) }
-                        .getOrDefault(false)
-                    if (ok) {
-                        Log.i(TAG, "recording via Accessibility microphone fallback")
-                        CaptureHandle.Accessibility(mic)
-                    } else {
-                        null
-                    }
-                }
-            }
-            if (handle != null) break
-        }
-
-        if (handle == null) {
+        val line = LineCapture(scratch, keep = keep, stats = stats)
+        val started = runCatching { line.start(shell) }
+            .onFailure { Log.w(TAG, "Shizuku LineCapture failed to start", it) }
+            .getOrDefault(false)
+        if (!started) {
             runCatching { scratch.delete() }
             val becameIdle = guard.abortStart(sessionId)
             report(app, STATE_OFF)
             if (becameIdle) notifyIdleIfNeeded()
             return
         }
+        Log.i(TAG, "recording via Shizuku (${LineCapture.strategyLabel(line.strategy)})")
 
         if (!guard.isStarting(sessionId)) {
-            abortHandle(handle, scratch)
+            abortCapture(line, shell, scratch)
             notifyIdleIfNeeded()
             return
         }
@@ -442,7 +348,7 @@ object RecordingEngine {
             Log.w(TAG, "couldn't open recording file", e)
             runCatching { output?.close() }
             uri?.let { runCatching { app.contentResolver.delete(it, null, null) } }
-            abortHandle(handle, scratch)
+            abortCapture(line, shell, scratch)
             val becameIdle = guard.abortStart(sessionId)
             report(app, STATE_OFF)
             if (becameIdle) notifyIdleIfNeeded()
@@ -454,17 +360,18 @@ object RecordingEngine {
         val take = Take(
             uri = uri,
             output = output,
-            handle = handle,
+            capture = line,
+            shell = shell,
             who = request.who,
             startedAt = startedAt,
             unregisterMode = unregisterMode,
         )
 
-        if (!guard.completeStart(sessionId, take, handle.backend)) {
+        if (!guard.completeStart(sessionId, take)) {
             unregisterMode()
             runCatching { output.close() }
             runCatching { app.contentResolver.delete(uri, null, null) }
-            abortHandle(handle, scratch)
+            abortCapture(line, shell, scratch)
             notifyIdleIfNeeded()
             return
         }
@@ -497,13 +404,13 @@ object RecordingEngine {
         return isCallAudioMode(audio.mode)
     }
 
-    private fun abortHandle(handle: CaptureHandle, scratch: File) {
-        runCatching { handle.cancel() }
+    private fun abortCapture(capture: LineCapture, shell: IScreenShell, scratch: File) {
+        runCatching { capture.cancel(shell) }
         runCatching { scratch.delete() }
     }
 
-    private fun stopInternal(app: Context, recordCommandSeq: Boolean, onlyBackend: Backend?) {
-        val result = guard.stop(recordCommandSeq = recordCommandSeq, onlyBackend = onlyBackend)
+    private fun stopInternal(app: Context) {
+        val result = guard.stop(recordCommandSeq = true)
         val call = result.take
         if (call == null) {
             if (result.cancelledStarting) {
@@ -522,8 +429,9 @@ object RecordingEngine {
         thread(name = "mixdown") {
             try {
                 // a call ended before any sound came through leaves nothing worth keeping
-                val kept = call.handle.finish(
+                val kept = call.capture.finish(
                     call.output.fileDescriptor,
+                    call.shell,
                     Notes(app).turnsFile(ContentUris.parseId(call.uri)),
                     lead,
                 ) { step -> notifySaving(app, call, step) }

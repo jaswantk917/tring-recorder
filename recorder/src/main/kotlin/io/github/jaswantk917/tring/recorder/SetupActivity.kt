@@ -2,15 +2,12 @@ package io.github.jaswantk917.tring.recorder
 
 import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -42,7 +39,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.PhoneCallback
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.BlurOn
@@ -57,7 +53,6 @@ import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
@@ -174,7 +169,6 @@ internal fun SetupPage(
     fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     val mic = remember(resumed) { granted(Manifest.permission.RECORD_AUDIO) }
     val notes = remember(resumed) { Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || granted(Manifest.permission.POST_NOTIFICATIONS) }
-    val service = remember(resumed) { recorderOn(context) }
     val contacts = remember(resumed) { granted(Manifest.permission.READ_CONTACTS) }
     var modelIn by remember(resumed) { mutableStateOf(IndicModel.ready(context)) }
     var confirmRemove by remember { mutableStateOf(false) }
@@ -227,11 +221,9 @@ internal fun SetupPage(
                 TringCompanionSection(resumed)
                 RecordingSection(
                     resumed = resumed,
-                    mic = mic,
                     notes = notes,
                     notifySaved = notifySaved,
                     contacts = contacts,
-                    service = service,
                     ask = ask,
                     open = ::open,
                 )
@@ -471,175 +463,41 @@ private fun TringCompanionSection(resumed: Int) {
 @Composable
 private fun RecordingSection(
     resumed: Int,
-    mic: Boolean,
     notes: Boolean,
     notifySaved: Boolean,
     contacts: Boolean,
-    service: Boolean,
     ask: (String) -> Unit,
     open: (Intent) -> Unit,
 ) {
     val context = LocalContext.current
     val shell by Shell.status.collectAsState()
     val shizukuReady = shell == Shell.Status.Ready
-    val shizukuInstalled = remember(resumed) {
-        runCatching { context.packageManager.getPackageInfo(SHIZUKU, 0) }.isSuccess
-    }
-
-    fun openShizuku() {
-        if (shell == Shell.Status.NeedsPermission) {
-            Shell.askPermission()
-        } else {
-            val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU)
-            open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_PAGE)))
-        }
-    }
 
     val rows = buildList<@Composable (CardPosition) -> Unit> {
-        when {
-            shizukuReady -> {
-                add { pos ->
-                    SettingsActionRow(
-                        icon = Icons.Rounded.Mic,
-                        title = "Call recording",
-                        subtitle = "Two-sided via Shizuku",
-                        trailingText = "On",
-                        position = pos,
-                        badgeColor = MaterialTheme.colorScheme.primaryContainer,
-                        badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        onClick = ::openShizuku,
-                    )
-                }
-                if (service) {
-                    add { pos ->
-                        SettingsActionRow(
-                            icon = Icons.Rounded.AccessibilityNew,
-                            title = "Turn off Accessibility",
-                            subtitle = "Not needed with Shizuku · fixes GPay & banking",
-                            trailingText = "Open",
-                            position = pos,
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            badgeColor = MaterialTheme.colorScheme.tertiary,
-                            badgeIconColor = MaterialTheme.colorScheme.onTertiary,
-                            onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                        )
-                    }
-                }
+        if (shizukuReady) {
+            add { pos ->
+                SettingsActionRow(
+                    icon = Icons.Rounded.Mic,
+                    title = "Call recording",
+                    subtitle = "Two-sided via Shizuku",
+                    trailingText = "On",
+                    position = pos,
+                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                    badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = {
+                        val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU)
+                        open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_PAGE)))
+                    },
+                )
             }
-
-            mic && service -> {
-                add { pos ->
-                    SettingsActionRow(
-                        icon = Icons.Rounded.Mic,
-                        title = "Call recording",
-                        trailingText = "On · Accessibility",
-                        position = pos,
-                        badgeColor = MaterialTheme.colorScheme.primaryContainer,
-                        badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    )
-                }
-                if (shell != Shell.Status.NoCallAudio) {
-                    val actionable = shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission
-                    add { pos ->
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Shield,
-                            title = "Switch to Shizuku",
-                            subtitle = if (shell == Shell.Status.Starting) "Connecting…" else "2-sided audio · no Accessibility",
-                            trailingText = when (shell) {
-                                Shell.Status.NeedsPermission -> "Allow"
-                                Shell.Status.NotRunning -> if (shizukuInstalled) "Open" else "Get"
-                                else -> null
-                            },
-                            enabled = actionable,
-                            showChevron = actionable,
-                            position = pos,
-                            onClick = ::openShizuku,
-                        )
-                    }
-                }
-            }
-
-            else -> {
-                val shizukuActionable = shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission
-                val shizukuBlocked = shell == Shell.Status.NoCallAudio
-                add { pos ->
-                    SettingsActionRow(
-                        icon = if (shizukuBlocked) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Shield,
-                        title = "Shizuku",
-                        subtitle = when (shell) {
-                            Shell.Status.NotRunning,
-                            Shell.Status.NeedsPermission,
-                            -> "Two-sided audio · avoids GPay blocks"
-                            Shell.Status.Starting -> "Connecting…"
-                            Shell.Status.NoCallAudio -> "Device won't share call audio"
-                            Shell.Status.Ready -> "Two-sided via Shizuku"
-                        },
-                        trailingText = when (shell) {
-                            Shell.Status.NeedsPermission -> "Allow"
-                            Shell.Status.NotRunning -> if (shizukuInstalled) "Open" else "Get"
-                            else -> null
-                        },
-                        enabled = shizukuActionable,
-                        showChevron = shizukuActionable,
-                        position = pos,
-                        containerColor = if (shizukuActionable) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        badgeColor = when {
-                            shizukuBlocked -> MaterialTheme.colorScheme.errorContainer
-                            shizukuActionable -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.surfaceContainerHighest
-                        },
-                        badgeIconColor = when {
-                            shizukuBlocked -> MaterialTheme.colorScheme.onErrorContainer
-                            shizukuActionable -> MaterialTheme.colorScheme.onTertiary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        onClick = ::openShizuku,
-                    )
-                }
-                if (!mic) {
-                    val micUrgent = shizukuBlocked || service
-                    add { pos ->
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Mic,
-                            title = "Microphone",
-                            subtitle = if (micUrgent) "Required for Accessibility recording" else "For Accessibility fallback",
-                            trailingText = "Allow",
-                            position = pos,
-                            containerColor = if (micUrgent) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            badgeColor = if (micUrgent) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            badgeIconColor = if (micUrgent) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            onClick = { ask(Manifest.permission.RECORD_AUDIO) },
-                        )
-                    }
-                }
-                if (!service) {
-                    add { pos ->
-                        SettingsActionRow(
-                            icon = Icons.Rounded.AccessibilityNew,
-                            title = "Accessibility",
-                            subtitle = "Fallback if not using Shizuku",
-                            trailingText = "Open",
-                            position = pos,
-                            containerColor = if (shizukuBlocked) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            badgeColor = if (shizukuBlocked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            badgeIconColor = if (shizukuBlocked) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                        )
-                    }
-                    add { pos ->
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Info,
-                            title = "App info",
-                            subtitle = "Allow restricted settings if greyed out",
-                            trailingText = "Open",
-                            position = pos,
-                            onClick = {
-                                open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-                            },
-                        )
-                    }
-                }
+        } else {
+            add { pos ->
+                ShizukuPrereqRow(
+                    shell = shell,
+                    position = pos,
+                    open = open,
+                    resumed = resumed,
+                )
             }
         }
 
@@ -750,6 +608,7 @@ private fun ScreeningSection(
                             shell = shell,
                             position = pos,
                             open = open,
+                            resumed = resumed,
                         )
                     }
                 }
@@ -851,19 +710,23 @@ private fun ShizukuPrereqRow(
     shell: Shell.Status,
     position: CardPosition,
     open: (Intent) -> Unit,
+    resumed: Int = 0,
 ) {
     val context = LocalContext.current
+    val shizukuInstalled = remember(resumed) {
+        runCatching { context.packageManager.getPackageInfo(SHIZUKU, 0) }.isSuccess
+    }
     val actionable = shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission
     val blocked = shell == Shell.Status.NoCallAudio
     val subtitle = when (shell) {
-        Shell.Status.NotRunning -> "Start Shizuku to enable"
+        Shell.Status.NotRunning -> if (shizukuInstalled) "Start Shizuku to enable" else "Install Shizuku to enable"
         Shell.Status.NeedsPermission -> "Allow Tring++ in Shizuku"
         Shell.Status.Starting -> "Connecting…"
         Shell.Status.NoCallAudio -> "Device won't share call audio"
         Shell.Status.Ready -> null
     }
     val action = when (shell) {
-        Shell.Status.NotRunning -> "Open"
+        Shell.Status.NotRunning -> if (shizukuInstalled) "Open" else "Get"
         Shell.Status.NeedsPermission -> "Allow"
         else -> null
     }
@@ -920,7 +783,7 @@ private fun CallAssistSection(resumed: Int, open: (Intent) -> Unit) {
 
     val rows = buildList<@Composable (CardPosition) -> Unit> {
         if (!connected) {
-            add { pos -> ShizukuPrereqRow(shell = shell, position = pos, open = open) }
+            add { pos -> ShizukuPrereqRow(shell = shell, position = pos, open = open, resumed = resumed) }
         }
         if (!speechSupported) {
             add { pos ->
@@ -1226,23 +1089,8 @@ internal fun VoicemailRow(
     )
 }
 
-/** Pure readiness check: Shizuku alone makes call recording ready; otherwise both Microphone and Accessibility are required. */
-internal fun isRecordingReady(
-    shizukuReady: Boolean,
-    micGranted: Boolean,
-    accessibilityOn: Boolean,
-): Boolean = shizukuReady || (micGranted && accessibilityOn)
+/** Pure readiness check: Shizuku is the sole backend for two-sided call recording. */
+internal fun isRecordingReady(shizukuReady: Boolean): Boolean = shizukuReady
 
-/** Whether Tring++ is ready to record calls via Shizuku (preferred) or Microphone + Accessibility fallback. */
-fun recordingReady(context: Context): Boolean = isRecordingReady(
-    shizukuReady = Shell.status.value == Shell.Status.Ready,
-    micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-    accessibilityOn = recorderOn(context),
-)
-
-/** whether Tring Recorder is switched on in Accessibility */
-fun recorderOn(context: Context): Boolean {
-    val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-    val me = ComponentName(context, CallRecorder::class.java)
-    return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
-}
+/** Whether Tring++ is ready to record calls via Shizuku. */
+fun recordingReady(): Boolean = isRecordingReady(Shell.status.value == Shell.Status.Ready)

@@ -85,7 +85,6 @@ fun Store01Welcome() {
                     micGranted = false,
                     notificationsGranted = false,
                     contactsGranted = false,
-                    accessibilityOn = false,
                     shizukuInstalled = false,
                     shizukuStatus = Shell.Status.NotRunning,
                 ),

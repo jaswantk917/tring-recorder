@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// Sideloaded, never on Play: Play doesn't allow an Accessibility service whose job is recording calls
+// Sideloaded, never on Play: uses Shizuku shell capture for two-sided call recording and live screening
 android {
     namespace = "io.github.jaswantk917.tring.recorder"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -16,7 +16,7 @@ android {
         applicationId = "io.github.jaswantk917.tring.recorder"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 32
+        versionCode = 33
         versionName = "1.31"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Shruti's engine comes prebuilt for arm64 only; its C++ brings no runtime of its own

@@ -201,7 +201,7 @@ class RecordingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Shell.start(applicationContext)
         open = savedInstanceState?.getLong(EXTRA_OPEN, -1)?.takeIf { it >= 0 } ?: opened(intent)
-        val initialReady = recordingReady(this)
+        val initialReady = recordingReady()
         setupDone = initialReady
         showOnboarding = open == null && OnboardingPrefs.shouldShow(this, initialReady)
         Updates.schedule(this)
@@ -213,7 +213,7 @@ class RecordingsActivity : ComponentActivity() {
         setContent {
             val shell by Shell.status.collectAsState()
             LaunchedEffect(shell, resumedTick) {
-                setupDone = recordingReady(this@RecordingsActivity)
+                setupDone = recordingReady()
             }
             RecorderTheme {
                 if (showOnboarding) {
@@ -289,7 +289,7 @@ class RecordingsActivity : ComponentActivity() {
     private fun opened(intent: Intent?) = intent?.getLongExtra(EXTRA_OPEN, -1)?.takeIf { it >= 0 }
 
     private fun refresh() {
-        setupDone = recordingReady(this)
+        setupDone = recordingReady()
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
                 Cleanup.runAuto(this@RecordingsActivity)
