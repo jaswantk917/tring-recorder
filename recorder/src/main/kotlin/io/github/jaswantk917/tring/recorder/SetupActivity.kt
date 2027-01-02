@@ -91,7 +91,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -118,6 +117,7 @@ class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Shell.start(applicationContext)
         setContent {
             RecorderTheme {
                 SetupPage(
@@ -225,7 +225,16 @@ internal fun SetupPage(
                     onToggleFont = { expandedKey = if (expandedKey == "font") null else "font" },
                 )
                 TringCompanionSection(resumed)
-                RecordingSection(mic = mic, notes = notes, notifySaved = notifySaved, contacts = contacts, service = service, ask = ask, open = ::open)
+                RecordingSection(
+                    resumed = resumed,
+                    mic = mic,
+                    notes = notes,
+                    notifySaved = notifySaved,
+                    contacts = contacts,
+                    service = service,
+                    ask = ask,
+                    open = ::open,
+                )
                 ScreeningSection(resumed = resumed, mic = mic, ask = ask, open = ::open)
                 CallAssistSection(resumed = resumed, open = ::open)
                 AfterCallSection(
@@ -459,17 +468,9 @@ private fun TringCompanionSection(resumed: Int) {
     }
 }
 
-private data class MissingStep(
-    val icon: ImageVector,
-    val title: String,
-    val subtitle: String,
-    val action: String,
-    val accented: Boolean = true,
-    val onClick: () -> Unit,
-)
-
 @Composable
 private fun RecordingSection(
+    resumed: Int,
     mic: Boolean,
     notes: Boolean,
     notifySaved: Boolean,
@@ -479,59 +480,198 @@ private fun RecordingSection(
     open: (Intent) -> Unit,
 ) {
     val context = LocalContext.current
-    val missing = buildList {
-        if (!mic) {
-            add(MissingStep(Icons.Rounded.Mic, "Microphone", "Required to record calls", "Allow") {
-                ask(Manifest.permission.RECORD_AUDIO)
-            })
+    val shell by Shell.status.collectAsState()
+    val shizukuReady = shell == Shell.Status.Ready
+    val shizukuInstalled = remember(resumed) {
+        runCatching { context.packageManager.getPackageInfo(SHIZUKU, 0) }.isSuccess
+    }
+
+    fun openShizuku() {
+        if (shell == Shell.Status.NeedsPermission) {
+            Shell.askPermission()
+        } else {
+            val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU)
+            open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_PAGE)))
         }
+    }
+
+    val rows = buildList<@Composable (CardPosition) -> Unit> {
+        when {
+            shizukuReady -> {
+                add { pos ->
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Mic,
+                        title = "Call recording",
+                        subtitle = "Two-sided via Shizuku",
+                        trailingText = "On",
+                        position = pos,
+                        badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                        badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = ::openShizuku,
+                    )
+                }
+                if (service) {
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.AccessibilityNew,
+                            title = "Turn off Accessibility",
+                            subtitle = "Not needed with Shizuku · fixes GPay & banking",
+                            trailingText = "Open",
+                            position = pos,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            badgeColor = MaterialTheme.colorScheme.tertiary,
+                            badgeIconColor = MaterialTheme.colorScheme.onTertiary,
+                            onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                        )
+                    }
+                }
+            }
+
+            mic && service -> {
+                add { pos ->
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Mic,
+                        title = "Call recording",
+                        trailingText = "On · Accessibility",
+                        position = pos,
+                        badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                        badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    )
+                }
+                if (shell != Shell.Status.NoCallAudio) {
+                    val actionable = shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Shield,
+                            title = "Switch to Shizuku",
+                            subtitle = if (shell == Shell.Status.Starting) "Connecting…" else "2-sided audio · no Accessibility",
+                            trailingText = when (shell) {
+                                Shell.Status.NeedsPermission -> "Allow"
+                                Shell.Status.NotRunning -> if (shizukuInstalled) "Open" else "Get"
+                                else -> null
+                            },
+                            enabled = actionable,
+                            showChevron = actionable,
+                            position = pos,
+                            onClick = ::openShizuku,
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                val shizukuActionable = shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission
+                val shizukuBlocked = shell == Shell.Status.NoCallAudio
+                add { pos ->
+                    SettingsActionRow(
+                        icon = if (shizukuBlocked) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Shield,
+                        title = "Shizuku",
+                        subtitle = when (shell) {
+                            Shell.Status.NotRunning,
+                            Shell.Status.NeedsPermission,
+                            -> "Two-sided audio · avoids GPay blocks"
+                            Shell.Status.Starting -> "Connecting…"
+                            Shell.Status.NoCallAudio -> "Device won't share call audio"
+                            Shell.Status.Ready -> "Two-sided via Shizuku"
+                        },
+                        trailingText = when (shell) {
+                            Shell.Status.NeedsPermission -> "Allow"
+                            Shell.Status.NotRunning -> if (shizukuInstalled) "Open" else "Get"
+                            else -> null
+                        },
+                        enabled = shizukuActionable,
+                        showChevron = shizukuActionable,
+                        position = pos,
+                        containerColor = if (shizukuActionable) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        badgeColor = when {
+                            shizukuBlocked -> MaterialTheme.colorScheme.errorContainer
+                            shizukuActionable -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        badgeIconColor = when {
+                            shizukuBlocked -> MaterialTheme.colorScheme.onErrorContainer
+                            shizukuActionable -> MaterialTheme.colorScheme.onTertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        onClick = ::openShizuku,
+                    )
+                }
+                if (!mic) {
+                    val micUrgent = shizukuBlocked || service
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Mic,
+                            title = "Microphone",
+                            subtitle = if (micUrgent) "Required for Accessibility recording" else "For Accessibility fallback",
+                            trailingText = "Allow",
+                            position = pos,
+                            containerColor = if (micUrgent) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            badgeColor = if (micUrgent) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            badgeIconColor = if (micUrgent) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = { ask(Manifest.permission.RECORD_AUDIO) },
+                        )
+                    }
+                }
+                if (!service) {
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.AccessibilityNew,
+                            title = "Accessibility",
+                            subtitle = "Fallback if not using Shizuku",
+                            trailingText = "Open",
+                            position = pos,
+                            containerColor = if (shizukuBlocked) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            badgeColor = if (shizukuBlocked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            badgeIconColor = if (shizukuBlocked) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                        )
+                    }
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Info,
+                            title = "App info",
+                            subtitle = "Allow restricted settings if greyed out",
+                            trailingText = "Open",
+                            position = pos,
+                            onClick = {
+                                open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notes && notifySaved) {
-            add(MissingStep(Icons.Rounded.Notifications, "Notifications", "Alert when calls save", "Allow") {
-                ask(Manifest.permission.POST_NOTIFICATIONS)
-            })
+            add { pos ->
+                SettingsActionRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "Notifications",
+                    subtitle = "Alert when calls save",
+                    trailingText = "Allow",
+                    position = pos,
+                    onClick = { ask(Manifest.permission.POST_NOTIFICATIONS) },
+                )
+            }
         }
         if (!contacts) {
-            add(MissingStep(Icons.Rounded.Contacts, "Contacts", "Show caller names", "Allow") {
-                ask(Manifest.permission.READ_CONTACTS)
-            })
-        }
-        if (!service) {
-            add(MissingStep(Icons.Rounded.AccessibilityNew, "Accessibility", "Required for call recording", "Open") {
-                open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            })
-            add(MissingStep(Icons.Rounded.Info, "App info", "Allow restricted settings if greyed out", "Open", accented = false) {
-                open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-            })
+            add { pos ->
+                SettingsActionRow(
+                    icon = Icons.Rounded.Contacts,
+                    title = "Contacts",
+                    subtitle = "Show caller names",
+                    trailingText = "Allow",
+                    position = pos,
+                    onClick = { ask(Manifest.permission.READ_CONTACTS) },
+                )
+            }
         }
     }
 
     SettingsSectionLabel("Recording")
     SettingsGroup {
-        if (missing.isEmpty()) {
-            SettingsActionRow(
-                icon = Icons.Rounded.Mic,
-                title = "Call recording",
-                trailingText = "On",
-                position = CardPosition.SINGLE,
-                badgeColor = MaterialTheme.colorScheme.primaryContainer,
-                badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-            )
-        } else {
-            missing.forEachIndexed { index, step ->
-                SettingsActionRow(
-                    icon = step.icon,
-                    title = step.title,
-                    subtitle = step.subtitle,
-                    trailingText = step.action,
-                    position = cardPosition(index, missing.size),
-                    containerColor = if (step.accented) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                    badgeColor = if (step.accented) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    badgeIconColor = if (step.accented) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    onClick = step.onClick,
-                )
-            }
-        }
+        rows.forEachIndexed { idx, row -> row(cardPosition(idx, rows.size)) }
     }
 }
 
@@ -925,80 +1065,89 @@ private fun MoreSection(
 ) {
     val context = LocalContext.current
     val hasRecordings = (storage?.count ?: 0) > 0
-    val total = 5 + (if (hasRecordings) 1 else 0) + (if (modelIn) 1 else 0)
-    var cursor = 0
+    val rows = buildList<@Composable (CardPosition) -> Unit> {
+        add { pos ->
+            SettingsInfoRow(
+                icon = Icons.Rounded.Storage,
+                title = "Storage",
+                trailingText = storage?.let { stats ->
+                    if (stats.count == 0) "0 MB"
+                    else "${CallSearch.formatStorageBytes(stats.bytes)} · ${stats.count}"
+                } ?: "…",
+                position = pos,
+            )
+        }
+        add { pos ->
+            SettingsChoiceRow(
+                icon = Icons.Rounded.AutoDelete,
+                title = "Auto-delete",
+                selected = retention,
+                options = Retention.entries,
+                valueLabel = { it.label },
+                optionLabel = { it.shortLabel },
+                expanded = expandedKey == "autoDelete",
+                position = pos,
+                badgeActive = retention != Retention.Off,
+                onToggleExpand = { onToggleExpand("autoDelete") },
+                onSelect = onSelectRetention,
+            )
+        }
+        if (hasRecordings) {
+            add { pos ->
+                SettingsActionRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = "Clean up",
+                    trailingText = "Old calls",
+                    position = pos,
+                    onClick = onOpenCleanUp,
+                )
+            }
+        }
+        if (modelIn) {
+            add { pos ->
+                SettingsActionRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    title = "Clearer model",
+                    trailingText = "${IndicModel.SIZE / 1_000_000} MB",
+                    position = pos,
+                    onClick = onRemoveModel,
+                )
+            }
+        }
+        add { pos ->
+            SettingsActionRow(
+                icon = Icons.Rounded.VerifiedUser,
+                title = "Play Protect",
+                trailingText = "Settings",
+                position = pos,
+                onClick = { open(Intent("com.google.android.gms.settings.VERIFY_APPS_SETTINGS")) },
+            )
+        }
+        add { pos ->
+            SettingsActionRow(
+                icon = Icons.Rounded.Explore,
+                title = "Setup guide",
+                position = pos,
+                onClick = {
+                    OnboardingPrefs.reset(context)
+                    onBack()
+                },
+            )
+        }
+        add { pos ->
+            SettingsActionRow(
+                icon = Icons.Rounded.Code,
+                title = "Source code",
+                trailingText = "GitHub",
+                position = pos,
+                onClick = { open(Intent(Intent.ACTION_VIEW, Uri.parse(REPO))) },
+            )
+        }
+    }
 
     SettingsSectionLabel("More")
     SettingsGroup {
-        SettingsInfoRow(
-            icon = Icons.Rounded.Storage,
-            title = "Storage",
-            trailingText = storage?.let { stats ->
-                if (stats.count == 0) "0 MB"
-                else "${CallSearch.formatStorageBytes(stats.bytes)} · ${stats.count}"
-            } ?: "…",
-            position = cardPosition(cursor++, total),
-        )
-
-        SettingsChoiceRow(
-            icon = Icons.Rounded.AutoDelete,
-            title = "Auto-delete",
-            selected = retention,
-            options = Retention.entries,
-            valueLabel = { it.label },
-            optionLabel = { it.shortLabel },
-            expanded = expandedKey == "autoDelete",
-            position = cardPosition(cursor++, total),
-            badgeActive = retention != Retention.Off,
-            onToggleExpand = { onToggleExpand("autoDelete") },
-            onSelect = onSelectRetention,
-        )
-
-        if (hasRecordings) {
-            SettingsActionRow(
-                icon = Icons.Rounded.DeleteSweep,
-                title = "Clean up",
-                trailingText = "Old calls",
-                position = cardPosition(cursor++, total),
-                onClick = onOpenCleanUp,
-            )
-        }
-
-        if (modelIn) {
-            SettingsActionRow(
-                icon = Icons.Rounded.DeleteOutline,
-                title = "Clearer model",
-                trailingText = "${IndicModel.SIZE / 1_000_000} MB",
-                position = cardPosition(cursor++, total),
-                onClick = onRemoveModel,
-            )
-        }
-
-        SettingsActionRow(
-            icon = Icons.Rounded.VerifiedUser,
-            title = "Play Protect",
-            trailingText = "Settings",
-            position = cardPosition(cursor++, total),
-            onClick = { open(Intent("com.google.android.gms.settings.VERIFY_APPS_SETTINGS")) },
-        )
-
-        SettingsActionRow(
-            icon = Icons.Rounded.Explore,
-            title = "Setup guide",
-            position = cardPosition(cursor++, total),
-            onClick = {
-                OnboardingPrefs.reset(context)
-                onBack()
-            },
-        )
-
-        SettingsActionRow(
-            icon = Icons.Rounded.Code,
-            title = "Source code",
-            trailingText = "GitHub",
-            position = cardPosition(cursor, total),
-            onClick = { open(Intent(Intent.ACTION_VIEW, Uri.parse(REPO))) },
-        )
+        rows.forEachIndexed { idx, row -> row(cardPosition(idx, rows.size)) }
     }
 }
 
@@ -1076,6 +1225,20 @@ internal fun VoicemailRow(
         onChange = onChange,
     )
 }
+
+/** Pure readiness check: Shizuku alone makes call recording ready; otherwise both Microphone and Accessibility are required. */
+internal fun isRecordingReady(
+    shizukuReady: Boolean,
+    micGranted: Boolean,
+    accessibilityOn: Boolean,
+): Boolean = shizukuReady || (micGranted && accessibilityOn)
+
+/** Whether Tring++ is ready to record calls via Shizuku (preferred) or Microphone + Accessibility fallback. */
+fun recordingReady(context: Context): Boolean = isRecordingReady(
+    shizukuReady = Shell.status.value == Shell.Status.Ready,
+    micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+    accessibilityOn = recorderOn(context),
+)
 
 /** whether Tring Recorder is switched on in Accessibility */
 fun recorderOn(context: Context): Boolean {

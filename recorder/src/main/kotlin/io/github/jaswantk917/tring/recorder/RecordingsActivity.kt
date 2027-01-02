@@ -199,8 +199,9 @@ class RecordingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Shell.start(applicationContext)
         open = savedInstanceState?.getLong(EXTRA_OPEN, -1)?.takeIf { it >= 0 } ?: opened(intent)
-        val initialReady = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED && recorderOn(this)
+        val initialReady = recordingReady(this)
         setupDone = initialReady
         showOnboarding = open == null && OnboardingPrefs.shouldShow(this, initialReady)
         Updates.schedule(this)
@@ -210,6 +211,10 @@ class RecordingsActivity : ComponentActivity() {
             update = Updates.available(this@RecordingsActivity)
         }
         setContent {
+            val shell by Shell.status.collectAsState()
+            LaunchedEffect(shell, resumedTick) {
+                setupDone = recordingReady(this@RecordingsActivity)
+            }
             RecorderTheme {
                 if (showOnboarding) {
                     RecorderOnboarding(
@@ -218,6 +223,7 @@ class RecordingsActivity : ComponentActivity() {
                         onDone = {
                             OnboardingPrefs.markDone(this)
                             showOnboarding = false
+                            resumedTick++
                             refresh()
                         },
                     )
@@ -283,7 +289,7 @@ class RecordingsActivity : ComponentActivity() {
     private fun opened(intent: Intent?) = intent?.getLongExtra(EXTRA_OPEN, -1)?.takeIf { it >= 0 }
 
     private fun refresh() {
-        setupDone = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED && recorderOn(this)
+        setupDone = recordingReady(this)
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
                 Cleanup.runAuto(this@RecordingsActivity)

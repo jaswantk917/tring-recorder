@@ -88,6 +88,21 @@
             android:foregroundServiceType="dataSync|mediaProcessing"
             android:process=":indic" />
 
+        <!-- receives Tring's explicit RECORD broadcasts even when the Accessibility fallback is off -->
+        <receiver
+            android:name=".RecordReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.jaswantk917.tring.recorder.RECORD" />
+            </intent-filter>
+        </receiver>
+
+        <!-- runs Shizuku call recording and mixdown without AccessibilityService -->
+        <service
+            android:name=".RecordService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|dataSync" />
+
         <service
             android:name=".CallRecorder"
             android:exported="true"

@@ -5,4 +5,5 @@
     android:canRetrieveWindowContent="false"
     android:description="@string/service_description"
     android:isAccessibilityTool="false"
+    android:packageNames="io.github.jaswantk917.chitthighanti"
     android:settingsActivity="io.github.jaswantk917.tring.recorder.SetupActivity" />

@@ -121,15 +121,21 @@ data class RecorderOnboardingState(
     val shizukuInstalled: Boolean,
     val shizukuStatus: Shell.Status,
 ) {
-    val recordingReady: Boolean get() = micGranted && accessibilityOn
+    val shizukuReady: Boolean get() = shizukuStatus == Shell.Status.Ready
+    val recordingReady: Boolean
+        get() = isRecordingReady(
+            shizukuReady = shizukuReady,
+            micGranted = micGranted,
+            accessibilityOn = accessibilityOn,
+        )
 }
 
 /**
  * 4-step Material 3 Expressive onboarding for Tring++ (designed for alt-store & sideload users):
  * 0. Welcome & offline capabilities
  * 1. Companion Tring app check + explicit Play Store & GitHub install links
- * 2. Call recording permissions + Android 13+ Restricted Settings helper
- * 3. Optional Shizuku power-ups (Call Screening, IVR Menu, Hold for Me)
+ * 2. Call recording setup (Shizuku-first with zero Accessibility, plus Accessibility fallback)
+ * 3. Shizuku setup (2-sided recording, Tap & Talk, Voicemail, screening & Hold for Me)
  */
 @Composable
 internal fun RecorderOnboarding(
@@ -228,6 +234,13 @@ internal fun RecorderOnboarding(
                         )
                         2 -> RecordingSetupStep(
                             state = state,
+                            onSetupShizuku = {
+                                if (state.shizukuStatus == Shell.Status.NeedsPermission) {
+                                    Shell.askPermission()
+                                } else {
+                                    goTo(3)
+                                }
+                            },
                             onAskMic = { onAskPermission(Manifest.permission.RECORD_AUDIO) },
                             onAskNotifications = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -243,11 +256,13 @@ internal fun RecorderOnboarding(
                         else -> ShizukuStep(
                             shizukuInstalled = state.shizukuInstalled,
                             shell = state.shizukuStatus,
+                            accessibilityOn = state.accessibilityOn,
                             onOpenOrInstallShizuku = {
                                 val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG)
                                 open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_URL)))
                             },
                             onAllowShizuku = Shell::askPermission,
+                            onOpenAccessibility = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                         )
                     }
                 }
@@ -319,9 +334,12 @@ internal fun RecorderOnboarding(
                     }
                 }
                 2 -> {
+                    val shizukuBlocked = state.shizukuStatus == Shell.Status.NoCallAudio
                     val nextLabel = when {
+                        state.recordingReady -> "Continue"
+                        state.shizukuStatus == Shell.Status.NeedsPermission -> "Allow Shizuku"
+                        !shizukuBlocked -> "Set up with Shizuku"
                         !state.micGranted -> "Allow Microphone"
-                        !state.notificationsGranted -> "Allow Notifications"
                         !state.accessibilityOn -> "Open Accessibility settings"
                         else -> "Continue"
                     }
@@ -330,9 +348,10 @@ internal fun RecorderOnboarding(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                 when {
+                                    state.recordingReady -> goTo(3)
+                                    state.shizukuStatus == Shell.Status.NeedsPermission -> Shell.askPermission()
+                                    !shizukuBlocked -> goTo(3)
                                     !state.micGranted -> onAskPermission(Manifest.permission.RECORD_AUDIO)
-                                    !state.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-                                        onAskPermission(Manifest.permission.POST_NOTIFICATIONS)
                                     !state.accessibilityOn -> open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                                     else -> goTo(3)
                                 }
@@ -349,19 +368,37 @@ internal fun RecorderOnboarding(
                     }
                 }
                 else -> {
-                    val ready = state.shizukuStatus == Shell.Status.Ready
-                    Button(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                            onDone()
-                        },
-                        contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
-                        modifier = Modifier.fillMaxWidth().height(58.dp),
-                    ) {
-                        Text(
-                            if (ready) "Start using Tring++" else "Finish (set up Shizuku later)",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
+                    val ready = state.shizukuReady
+                    val needsPerm = state.shizukuStatus == Shell.Status.NeedsPermission
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (needsPerm) {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    Shell.askPermission()
+                                },
+                                contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
+                                modifier = Modifier.fillMaxWidth().height(58.dp),
+                            ) { Text("Allow Tring++ in Shizuku", style = MaterialTheme.typography.titleMedium) }
+                            TextButton(onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                onDone()
+                            }) { Text("Finish without Shizuku") }
+                        } else {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                    onDone()
+                                },
+                                contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
+                                modifier = Modifier.fillMaxWidth().height(58.dp),
+                            ) {
+                                Text(
+                                    if (ready || state.recordingReady) "Start using Tring++" else "Finish (set up Shizuku later)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -634,6 +671,7 @@ private fun CompanionBenefitRow(icon: ImageVector, title: String, detail: String
 @Composable
 private fun RecordingSetupStep(
     state: RecorderOnboardingState,
+    onSetupShizuku: () -> Unit,
     onAskMic: () -> Unit,
     onAskNotifications: () -> Unit,
     onAskContacts: () -> Unit,
@@ -643,8 +681,100 @@ private fun RecordingSetupStep(
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val showNotes = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val count = if (showNotes) 4 else 3
-    var idx = 0
+    val shizukuBlocked = state.shizukuStatus == Shell.Status.NoCallAudio
+
+    val rows = buildList<@Composable (RoundedCornerShape) -> Unit> {
+        if (state.shizukuReady) {
+            add { shape ->
+                OnboardCheckRow(
+                    icon = Icons.Rounded.Bolt,
+                    title = "Call recording via Shizuku",
+                    detail = "Two-sided audio active · Accessibility stays off for Google Pay & banking.",
+                    badge = "Ready",
+                    done = true,
+                    actionLabel = "On",
+                    shape = shape,
+                ) {}
+            }
+        } else {
+            add { shape ->
+                OnboardCheckRow(
+                    icon = Icons.Rounded.Bolt,
+                    title = if (state.shizukuStatus == Shell.Status.NeedsPermission) {
+                        "Allow Tring++ in Shizuku"
+                    } else {
+                        "Shizuku (no Accessibility)"
+                    },
+                    detail = when (state.shizukuStatus) {
+                        Shell.Status.NoCallAudio -> "This phone restricts Shizuku call audio — use the fallback below."
+                        Shell.Status.Starting -> "Connecting to Shizuku…"
+                        else -> "2-sided recording, Tap & Talk & Voicemail · best for Google Pay & banking."
+                    },
+                    badge = if (shizukuBlocked) "Unavailable" else "Recommended",
+                    done = false,
+                    actionLabel = if (state.shizukuStatus == Shell.Status.NeedsPermission) "Allow" else "Set up",
+                    shape = shape,
+                    enabled = !shizukuBlocked && state.shizukuStatus != Shell.Status.Starting,
+                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onSetupShizuku() }
+            }
+        }
+
+        if (showNotes) {
+            add { shape ->
+                OnboardCheckRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "Notifications",
+                    detail = "Lets you know when a call recording is saved.",
+                    badge = "Recommended",
+                    done = state.notificationsGranted,
+                    actionLabel = "Allow",
+                    shape = shape,
+                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskNotifications() }
+            }
+        }
+
+        add { shape ->
+            OnboardCheckRow(
+                icon = Icons.Rounded.Contacts,
+                title = "Contacts",
+                detail = "Shows caller names and photos on your recordings.",
+                badge = "Optional",
+                done = state.contactsGranted,
+                actionLabel = "Allow",
+                shape = shape,
+            ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskContacts() }
+        }
+
+        if (!state.shizukuReady) {
+            add { shape ->
+                OnboardCheckRow(
+                    icon = Icons.Rounded.Mic,
+                    title = "Microphone",
+                    detail = if (shizukuBlocked) {
+                        "Required for Accessibility call recording."
+                    } else {
+                        "Needed only for Accessibility fallback or live screening."
+                    },
+                    badge = if (shizukuBlocked) "Required" else "Fallback",
+                    done = state.micGranted,
+                    actionLabel = "Allow",
+                    shape = shape,
+                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskMic() }
+            }
+
+            add { shape ->
+                OnboardCheckRow(
+                    icon = Icons.Rounded.AccessibilityNew,
+                    title = "Accessibility service",
+                    detail = "Fallback for non-Shizuku phones. Never reads your screen.",
+                    badge = if (shizukuBlocked) "Required" else "Fallback",
+                    done = state.accessibilityOn,
+                    actionLabel = "Open",
+                    shape = shape,
+                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onOpenAccessibility() }
+            }
+        }
+    }
 
     val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {
@@ -654,14 +784,18 @@ private fun RecordingSetupStep(
         ) {
             Spacer(Modifier.height(4.dp))
             Text(
-                "Turn on call recording",
+                if (state.shizukuReady) "Call recording is ready" else "Turn on call recording",
                 style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center,
                 color = scheme.onSurface,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Android requires these permissions so calls can be recorded locally on your device.",
+                if (state.shizukuReady) {
+                    "Shizuku records both sides with Accessibility completely off — keeping Google Pay & banking apps happy."
+                } else {
+                    "Use Shizuku for 2-sided recording, Tap & Talk & Voicemail without Accessibility — or use the fallback below on non-Shizuku phones."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -669,51 +803,44 @@ private fun RecordingSetupStep(
             Spacer(Modifier.height(14.dp))
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                OnboardCheckRow(
-                    icon = Icons.Rounded.Mic,
-                    title = "Microphone",
-                    detail = "Records your side of the call.",
-                    badge = "Required",
-                    done = state.micGranted,
-                    actionLabel = "Allow",
-                    shape = onboardGroupShape(idx++, count),
-                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskMic() }
-
-                if (showNotes) {
-                    OnboardCheckRow(
-                        icon = Icons.Rounded.Notifications,
-                        title = "Notifications",
-                        detail = "Lets you know when a call recording is saved.",
-                        badge = "Recommended",
-                        done = state.notificationsGranted,
-                        actionLabel = "Allow",
-                        shape = onboardGroupShape(idx++, count),
-                    ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskNotifications() }
-                }
-
-                OnboardCheckRow(
-                    icon = Icons.Rounded.Contacts,
-                    title = "Contacts",
-                    detail = "Shows caller names and photos on your recordings.",
-                    badge = "Optional",
-                    done = state.contactsGranted,
-                    actionLabel = "Allow",
-                    shape = onboardGroupShape(idx++, count),
-                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskContacts() }
-
-                OnboardCheckRow(
-                    icon = Icons.Rounded.AccessibilityNew,
-                    title = "Accessibility service",
-                    detail = "The only way Android allows call recording. Never reads your screen.",
-                    badge = "Required",
-                    done = state.accessibilityOn,
-                    actionLabel = "Open",
-                    shape = onboardGroupShape(idx, count),
-                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onOpenAccessibility() }
+                rows.forEachIndexed { idx, row -> row(onboardGroupShape(idx, rows.size)) }
             }
 
-            // Helpful Android 13+ sideload/alt-store guide when Accessibility is still off
-            AnimatedVisibility(!state.accessibilityOn, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            // Helpful tip when Shizuku is already ready and Accessibility is still enabled
+            AnimatedVisibility(
+                state.shizukuReady && state.accessibilityOn,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Surface(
+                    color = scheme.tertiaryContainer.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(
+                            "You can turn off Accessibility",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = scheme.onTertiaryContainer,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "Not needed with Shizuku — turning Accessibility off fixes Google Pay & banking app blocks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onTertiaryContainer,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        FilledTonalButton(onClick = onOpenAccessibility) { Text("Open Accessibility settings") }
+                    }
+                }
+            }
+
+            // Helpful Android 13+ sideload/alt-store guide when using the Accessibility fallback
+            AnimatedVisibility(
+                !state.shizukuReady && !state.accessibilityOn,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 Surface(
                     color = scheme.tertiaryContainer.copy(alpha = 0.72f),
                     shape = RoundedCornerShape(22.dp),
@@ -727,7 +854,7 @@ private fun RecordingSetupStep(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "On Android 13+ sideloaded apps, tap Open App info → tap ⋮ (top right) → Allow restricted settings, then come back to enable Tring++.",
+                            "Using the Accessibility fallback on Android 13+? Tap Open App info → tap ⋮ (top right) → Allow restricted settings, then come back to enable Tring++.",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onTertiaryContainer,
                         )
@@ -751,8 +878,10 @@ private fun RecordingSetupStep(
 private fun ShizukuStep(
     shizukuInstalled: Boolean,
     shell: Shell.Status,
+    accessibilityOn: Boolean,
     onOpenOrInstallShizuku: () -> Unit,
     onAllowShizuku: () -> Unit,
+    onOpenAccessibility: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -773,11 +902,11 @@ private fun ShizukuStep(
         ) {
             Icon(Icons.Rounded.Bolt, null, tint = scheme.onTertiaryContainer, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(5.dp))
-            Text("Optional · No root needed", style = MaterialTheme.typography.labelMedium, color = scheme.onTertiaryContainer)
+            Text("Recommended · No Accessibility", style = MaterialTheme.typography.labelMedium, color = scheme.onTertiaryContainer)
         }
         Spacer(Modifier.height(14.dp))
         Text(
-            "Unlock AI call assist",
+            "Two-sided recording & assist",
             style = MaterialTheme.typography.headlineLarge,
             textAlign = TextAlign.Center,
             color = scheme.onSurface,
@@ -785,9 +914,9 @@ private fun ShizukuStep(
         Spacer(Modifier.height(8.dp))
         Text(
             if (CallAssist.IVR_ENABLED) {
-                "Connect Shizuku once to unlock live unknown-caller screening, clickable IVR phone menus, and Hold for Me. Call recording already works without it."
+                "Connect Shizuku once for 2-sided call recording, Tap & Talk, Voicemail, live screening, IVR menus, and Hold for Me — all with Accessibility off (best for Google Pay & banking)."
             } else {
-                "Connect Shizuku once to unlock live unknown-caller screening and Hold for Me. Call recording already works without it."
+                "Connect Shizuku once for 2-sided call recording, Tap & Talk, Voicemail, live screening, and Hold for Me — all with Accessibility off (best for Google Pay & banking)."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
@@ -802,9 +931,9 @@ private fun ShizukuStep(
                 detail = when {
                     running -> "Shizuku service is running."
                     shizukuInstalled -> "Open Shizuku and start via Wireless Debugging."
-                    else -> "Free open-source helper — grants call audio access without root."
+                    else -> "Free open-source helper — enables 2-sided call audio without root or Accessibility."
                 },
-                badge = "Optional",
+                badge = "Recommended",
                 done = running,
                 actionLabel = if (shizukuInstalled) "Open" else "Get",
                 shape = onboardGroupShape(0, 2),
@@ -814,21 +943,54 @@ private fun ShizukuStep(
                 icon = Icons.Rounded.AutoAwesome,
                 title = "Allow Tring++ in Shizuku",
                 detail = when (shell) {
-                    Shell.Status.Ready -> if (CallAssist.IVR_ENABLED) "Connected! Screening, IVR menu & Hold for Me are ready." else "Connected! Screening & Hold for Me are ready."
-                    Shell.Status.NoCallAudio -> "Connected, though this device restricts call audio sharing."
+                    Shell.Status.Ready -> if (CallAssist.IVR_ENABLED) {
+                        "Connected! 2-sided recording, Tap & Talk, Voicemail, screening & IVR are ready."
+                    } else {
+                        "Connected! 2-sided recording, Tap & Talk, Voicemail & screening are ready."
+                    }
+                    Shell.Status.NoCallAudio -> "Connected, though this device restricts call audio — use the Accessibility fallback."
                     Shell.Status.Starting -> "Connecting to Shizuku…"
                     else -> "One tap once Shizuku is running."
                 },
-                badge = "Optional",
+                badge = "Recommended",
                 done = connected,
                 actionLabel = "Allow",
-                enabled = running && !connected,
+                enabled = shell == Shell.Status.NeedsPermission,
                 shape = onboardGroupShape(1, 2),
             ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAllowShizuku() }
         }
+
+        AnimatedVisibility(
+            connected && accessibilityOn,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Surface(
+                color = scheme.tertiaryContainer.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(
+                        "Turn off Accessibility",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = scheme.onTertiaryContainer,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "Shizuku handles call recording now — turning Accessibility off fixes Google Pay & banking apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onTertiaryContainer,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(onClick = onOpenAccessibility) { Text("Open Accessibility settings") }
+                }
+            }
+        }
+
         Spacer(Modifier.height(14.dp))
         Text(
-            "You can set up or toggle Shizuku anytime later in Tring++ Settings.",
+            "Not using Shizuku? Accessibility fallback stays available anytime in Tring++ Settings.",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -872,7 +1034,7 @@ private fun OnboardCheckRow(
                 Text(
                     badge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (badge == "Required") scheme.primary else scheme.onSurfaceVariant,
+                    color = if (badge == "Required" || badge == "Recommended") scheme.primary else scheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }

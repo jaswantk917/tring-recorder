@@ -15,4 +15,6 @@ interface IScreenShell {
     ParcelFileDescriptor tapDownlink() = 8;
     void stopDownlink() = 9;
     void renewGuard(long durationMs) = 10;
+    ParcelFileDescriptor startCallRecord() = 11;
+    void stopCallRecord() = 12;
 }
