@@ -175,6 +175,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.lifecycleScope
+import io.github.jaswantk917.tring.recorder.adb.ShellAutoStarter
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -200,6 +201,9 @@ class RecordingsActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         Shell.start(applicationContext)
+        if (ShellAutoStarter.isPaired(applicationContext)) {
+            ShellAutoStarter.ensureStarted(applicationContext)
+        }
         open = savedInstanceState?.getLong(EXTRA_OPEN, -1)?.takeIf { it >= 0 } ?: opened(intent)
         val initialReady = recordingReady()
         setupDone = initialReady
@@ -212,7 +216,8 @@ class RecordingsActivity : ComponentActivity() {
         }
         setContent {
             val shell by Shell.status.collectAsState()
-            LaunchedEffect(shell, resumedTick) {
+            val backend by Shell.backend.collectAsState()
+            LaunchedEffect(shell, backend, resumedTick) {
                 setupDone = recordingReady()
             }
             RecorderTheme {
@@ -263,6 +268,9 @@ class RecordingsActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Shell.refresh()
+        if (ShellAutoStarter.isPaired(applicationContext)) {
+            ShellAutoStarter.ensureStarted(applicationContext)
+        }
         resumedTick++
         if (!OnboardingPrefs.isDone(this) && open == null) {
             showOnboarding = true
@@ -742,15 +750,53 @@ private fun UpdateCard(update: Release, onUpdate: (Release) -> Unit) {
 
 @Composable
 private fun SetupCard(onSetup: () -> Unit) {
+    val context = LocalContext.current
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
+    val paired = remember(inspecting) { !inspecting && ShellAutoStarter.isPaired(context) }
+    val connecting by ShellAutoStarter.isConnecting.collectAsState()
     val scheme = MaterialTheme.colorScheme
-    Surface(color = scheme.tertiaryContainer, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+    Surface(
+        color = scheme.tertiaryContainer,
+        shape = RoundedCornerShape(28.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp)
+            .clickable(onClick = onSetup),
+    ) {
         Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("One step left", style = MaterialTheme.typography.titleMedium, color = scheme.onTertiaryContainer)
-                Text("Calls can't be recorded until this is done.", style = MaterialTheme.typography.bodySmall, color = scheme.onTertiaryContainer, modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    if (paired) "Call audio paused" else "One step left",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = scheme.onTertiaryContainer,
+                )
+                Text(
+                    if (paired) {
+                        "Turn on Wi-Fi or toggle Wireless debugging to reconnect."
+                    } else {
+                        "Calls can't be recorded until this is done."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onTertiaryContainer,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
             Spacer(Modifier.width(12.dp))
-            Button(onClick = onSetup, colors = ButtonDefaults.buttonColors(containerColor = scheme.tertiary, contentColor = scheme.onTertiary)) { Text("Finish") }
+            Button(
+                onClick = {
+                    if (paired) ShellAutoStarter.tryAutoStartAsync(context) else onSetup()
+                },
+                enabled = !paired || !connecting,
+                colors = ButtonDefaults.buttonColors(containerColor = scheme.tertiary, contentColor = scheme.onTertiary),
+            ) {
+                Text(
+                    when {
+                        paired && connecting -> "Connecting…"
+                        paired -> "Reconnect"
+                        else -> "Finish"
+                    },
+                )
+            }
         }
     }
 }

@@ -13,9 +13,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SHORT_SERVICE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
-    <!-- call screening: sits beside Tring on a call; Android only grants this through adb, here through Shizuku -->
+    <!-- call screening & recording: sits beside Tring on a call; granted via built-in Wireless Debugging or Shizuku -->
     <uses-permission android:name="android.permission.MANAGE_ONGOING_CALLS" tools:ignore="ProtectedPermissions" />
+    <!-- best-effort Wireless Debugging auto-reconnect after reboot on Wi-Fi -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -23,7 +28,7 @@
     <queries>
         <package android:name="io.github.jaswantk917.chitthighanti" />
         <package android:name="io.github.jaswantk917.chitthighanti.debug" />
-        <!-- call screening: the phone's own speech recognition and voice, and opening Shizuku -->
+        <!-- call screening: the phone's own speech recognition and voice, and optional Shizuku -->
         <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
@@ -96,7 +101,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- runs two-sided Shizuku call recording and mixdown -->
+        <!-- runs two-sided call recording and mixdown -->
         <service
             android:name=".RecordService"
             android:exported="false"
@@ -127,6 +132,32 @@
             android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- built-in Wireless Debugging bridge: only UID 2000 (shell) or 0 may deliver the shell binder -->
+        <provider
+            android:name=".adb.ShellBridgeProvider"
+            android:authorities="${applicationId}.shellbridge"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- short foreground service for Wireless Debugging inline pairing notification -->
+        <service
+            android:name=".adb.AdbPairingService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!-- auto-reconnects built-in Wireless Debugging shell on Wi-Fi after reboot or app upgrade -->
+        <receiver
+            android:name=".adb.ShellBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- optional external Shizuku compatibility -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

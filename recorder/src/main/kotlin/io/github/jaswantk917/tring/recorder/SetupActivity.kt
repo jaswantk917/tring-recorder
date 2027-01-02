@@ -2,12 +2,14 @@ package io.github.jaswantk917.tring.recorder
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +20,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -43,6 +50,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DarkMode
@@ -56,17 +64,23 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Voicemail
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,13 +98,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.jaswantk917.tring.recorder.adb.AdbPairingService
+import io.github.jaswantk917.tring.recorder.adb.PairingUiState
+import io.github.jaswantk917.tring.recorder.adb.ShellAutoStarter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,6 +132,9 @@ class SetupActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         Shell.start(applicationContext)
+        if (ShellAutoStarter.isPaired(applicationContext)) {
+            ShellAutoStarter.ensureStarted(applicationContext)
+        }
         setContent {
             RecorderTheme {
                 SetupPage(
@@ -135,6 +157,9 @@ class SetupActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Shell.refresh()
+        if (ShellAutoStarter.isPaired(applicationContext)) {
+            ShellAutoStarter.ensureStarted(applicationContext)
+        }
         resumed++
     }
 
@@ -147,7 +172,6 @@ class SetupActivity : ComponentActivity() {
 
 private const val REPO = "https://github.com/jaswantk917/tring-recorder"
 private const val SHIZUKU = "moe.shizuku.privileged.api"
-private const val SHIZUKU_PAGE = "https://shizuku.rikka.app/download/"
 
 @Composable
 internal fun SetupPage(
@@ -178,6 +202,9 @@ internal fun SetupPage(
     var storageTick by remember { mutableIntStateOf(0) }
     var pendingRetention by remember { mutableStateOf<Pair<Retention, List<Recording>>?>(null) }
     var cleanUpOpen by remember { mutableStateOf(false) }
+    var manualPairingOpen by remember { mutableStateOf(false) }
+    var builtInInfoOpen by remember { mutableStateOf(false) }
+    val pairingState by AdbPairingService.state.collectAsState()
 
     remember(context) { UiPrefs.ensureLoaded(context) }
     val storage by produceState<Recordings.StorageStats?>(null, resumed, storageTick) {
@@ -224,11 +251,14 @@ internal fun SetupPage(
                     notes = notes,
                     notifySaved = notifySaved,
                     contacts = contacts,
+                    pairingState = pairingState,
                     ask = ask,
                     open = ::open,
+                    onOpenManualPairing = { manualPairingOpen = true },
+                    onOpenBuiltInInfo = { builtInInfoOpen = true },
                 )
                 ScreeningSection(resumed = resumed, mic = mic, ask = ask, open = ::open)
-                CallAssistSection(resumed = resumed, open = ::open)
+                CallAssistSection(resumed = resumed)
                 AfterCallSection(
                     notifySaved = notifySaved,
                     onNotifySavedChange = { next ->
@@ -345,6 +375,35 @@ internal fun SetupPage(
                 deleteNow(targets)
             },
             onDismiss = { cleanUpOpen = false },
+        )
+    }
+
+    if (manualPairingOpen) {
+        ManualPairingDialog(
+            pairingState = pairingState,
+            onPair = { port, code -> AdbPairingService.pairManual(context, port, code) },
+            onDismiss = { manualPairingOpen = false },
+        )
+    }
+
+    if (builtInInfoOpen) {
+        AlertDialog(
+            onDismissRequest = { builtInInfoOpen = false },
+            title = { Text("Connected · Built-in") },
+            text = {
+                Text(
+                    "Two-sided call audio is active for Call Recording, Tap & Talk, Voicemail, and live screening. Tring++ reconnects automatically after reboots on Wi-Fi.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { builtInInfoOpen = false }) { Text("Done") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    builtInInfoOpen = false
+                    startWirelessPairingAndOpenSettings(context)
+                }) { Text("Pair again") }
+            },
         )
     }
 }
@@ -466,38 +525,140 @@ private fun RecordingSection(
     notes: Boolean,
     notifySaved: Boolean,
     contacts: Boolean,
+    pairingState: PairingUiState,
     ask: (String) -> Unit,
     open: (Intent) -> Unit,
+    onOpenManualPairing: () -> Unit,
+    onOpenBuiltInInfo: () -> Unit,
 ) {
     val context = LocalContext.current
     val shell by Shell.status.collectAsState()
-    val shizukuReady = shell == Shell.Status.Ready
+    val backend by Shell.backend.collectAsState()
+    val reconnecting by ShellAutoStarter.isConnecting.collectAsState()
+    val lastError by ShellAutoStarter.lastError.collectAsState()
+    val paired = remember(resumed, pairingState, shell) { ShellAutoStarter.isPaired(context) }
+    val shizukuInstalled = remember(resumed) { Shell.isShizukuInstalled(context) }
+    var showGuideAgain by remember { mutableStateOf(false) }
+
+    val connected = shell == Shell.Status.Ready
+    LaunchedEffect(connected) {
+        if (connected) showGuideAgain = false
+    }
 
     val rows = buildList<@Composable (CardPosition) -> Unit> {
-        if (shizukuReady) {
-            add { pos ->
-                SettingsActionRow(
-                    icon = Icons.Rounded.Mic,
-                    title = "Call recording",
-                    subtitle = "Two-sided via Shizuku",
-                    trailingText = "On",
-                    position = pos,
-                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
-                    badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onClick = {
-                        val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU)
-                        open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_PAGE)))
-                    },
-                )
+        when {
+            connected -> {
+                add { pos ->
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Mic,
+                        title = "Call recording",
+                        subtitle = connectedBackendLabel(backend),
+                        trailingText = if (backend == Shell.Backend.Shizuku) "Connected · Shizuku" else "Connected",
+                        position = pos,
+                        badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                        badgeIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = {
+                            if (backend == Shell.Backend.Shizuku) {
+                                context.packageManager.getLaunchIntentForPackage(SHIZUKU)?.let(open)
+                            } else {
+                                onOpenBuiltInInfo()
+                            }
+                        },
+                    )
+                }
             }
-        } else {
-            add { pos ->
-                ShizukuPrereqRow(
-                    shell = shell,
-                    position = pos,
-                    open = open,
-                    resumed = resumed,
-                )
+            shell == Shell.Status.NoCallAudio -> {
+                add { pos ->
+                    SettingsInfoRow(
+                        icon = Icons.AutoMirrored.Rounded.VolumeOff,
+                        title = "Call audio",
+                        subtitle = "Device won't share call audio",
+                        trailingText = "Blocked",
+                        position = pos,
+                        badgeColor = MaterialTheme.colorScheme.errorContainer,
+                        badgeIconColor = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+            else -> {
+                if (shell == Shell.Status.NeedsPermission) {
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Shield,
+                            title = "Allow Tring++ in Shizuku",
+                            subtitle = "Shizuku is already running on this phone",
+                            trailingText = "Allow",
+                            position = pos,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            badgeColor = MaterialTheme.colorScheme.tertiary,
+                            badgeIconColor = MaterialTheme.colorScheme.onTertiary,
+                            onClick = Shell::askPermission,
+                        )
+                    }
+                }
+
+                val showReconnectOnly = paired && !showGuideAgain && pairingState is PairingUiState.Idle
+                if (showReconnectOnly) {
+                    val busy = reconnecting || shell == Shell.Status.Starting
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Refresh,
+                            title = if (busy) "Reconnecting…" else "Call audio paused",
+                            subtitle = if (!busy && !lastError.isNullOrBlank()) {
+                                "$lastError · Turn on Wi-Fi or toggle Wireless debugging to reconnect"
+                            } else {
+                                "Turn on Wi-Fi or toggle Wireless debugging to reconnect"
+                            },
+                            trailingText = if (busy) "Connecting…" else "Reconnect",
+                            enabled = !busy,
+                            showChevron = !busy,
+                            position = pos,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            badgeColor = MaterialTheme.colorScheme.tertiary,
+                            badgeIconColor = MaterialTheme.colorScheme.onTertiary,
+                            onClick = { ShellAutoStarter.tryAutoStartAsync(context) },
+                        )
+                    }
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Wifi,
+                            title = "Wireless setup",
+                            subtitle = "Pair again or enter port & code manually",
+                            trailingText = "Pair",
+                            position = pos,
+                            onClick = { showGuideAgain = true },
+                        )
+                    }
+                } else {
+                    add { pos ->
+                        WirelessSetupCard(
+                            position = pos,
+                            notesGranted = notes,
+                            pairingState = pairingState,
+                            onAskNotes = { ask(Manifest.permission.POST_NOTIFICATIONS) },
+                            onStartPairing = { startWirelessPairingAndOpenSettings(context) },
+                            onOpenWirelessDebugging = { openWirelessDebugging(context) },
+                            onStopPairing = { AdbPairingService.stopSearch(context) },
+                            onManualEntry = onOpenManualPairing,
+                            onOpenAboutPhone = { openAboutPhone(context) },
+                        )
+                    }
+                }
+
+                if (shouldShowShizukuFallback(shell, shizukuInstalled) && shell != Shell.Status.NeedsPermission) {
+                    add { pos ->
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Shield,
+                            title = "Already use Shizuku?",
+                            subtitle = "Open Shizuku to connect instead",
+                            trailingText = "Open",
+                            position = pos,
+                            onClick = {
+                                context.packageManager.getLaunchIntentForPackage(SHIZUKU)?.let(open)
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -530,6 +691,282 @@ private fun RecordingSection(
     SettingsSectionLabel("Recording")
     SettingsGroup {
         rows.forEachIndexed { idx, row -> row(cardPosition(idx, rows.size)) }
+    }
+}
+
+@Composable
+private fun WirelessSetupCard(
+    position: CardPosition,
+    notesGranted: Boolean,
+    pairingState: PairingUiState,
+    onAskNotes: () -> Unit,
+    onStartPairing: () -> Unit,
+    onOpenWirelessDebugging: () -> Unit,
+    onStopPairing: () -> Unit,
+    onManualEntry: () -> Unit,
+    onOpenAboutPhone: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val listening = pairingState is PairingUiState.Searching || pairingState is PairingUiState.CodeReady
+    val busy = pairingState is PairingUiState.Pairing || pairingState is PairingUiState.Connecting
+
+    SettingsCard(position = position) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (listening || busy) scheme.primaryContainer else scheme.tertiaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = if (listening || busy) scheme.onPrimaryContainer else scheme.onTertiaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Wireless setup", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+                    Text(
+                        "~30 seconds once · No extra apps · Auto-reconnects on Wi-Fi",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            PairingStatusBanner(
+                pairingState = pairingState,
+                onStop = onStopPairing,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WirelessStepItem(
+                    number = 1,
+                    text = "Tap Start pairing to open Developer options → Wireless debugging.",
+                )
+                WirelessStepItem(
+                    number = 2,
+                    text = "Tick \"Always allow on this network\", tap Pair device with pairing code, and type the 6-digit code in Tring++'s notification.",
+                )
+                WirelessStepItem(
+                    number = 3,
+                    text = "Status flips to Connected — unlocks 2-sided Call Recording, Tap & Talk, and Voicemail.",
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notesGranted) {
+                Surface(
+                    color = scheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onAskNotes),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Notifications,
+                            contentDescription = null,
+                            tint = scheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Allow notifications so the 6-digit code box pops up automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Allow", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                    }
+                }
+            }
+
+            Button(
+                onClick = if (listening) onOpenWirelessDebugging else onStartPairing,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    when {
+                        busy -> "Connecting…"
+                        listening -> "Open Wireless debugging"
+                        else -> "Start pairing"
+                    },
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onManualEntry,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Enter port & code manually")
+            }
+
+            Text(
+                text = "Don't see Developer options? Open About phone → tap Build number 7 times",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenAboutPhone)
+                    .padding(vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PairingStatusBanner(
+    pairingState: PairingUiState,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    when (pairingState) {
+        is PairingUiState.Idle -> Unit
+        is PairingUiState.Searching -> {
+            Surface(
+                color = scheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LoadingIndicator(Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "Listening for Wireless debugging…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onStop) { Text("Stop") }
+                }
+            }
+        }
+        is PairingUiState.CodeReady -> {
+            Surface(
+                color = scheme.primaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Pin, null, tint = scheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Pairing ready (port ${pairingState.port}) — type the 6-digit code in Tring++'s notification.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onStop) { Text("Stop") }
+                }
+            }
+        }
+        is PairingUiState.Pairing, is PairingUiState.Connecting -> {
+            Surface(
+                color = scheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LoadingIndicator(Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (pairingState is PairingUiState.Pairing) "Pairing with this phone…" else "Connecting call audio…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSecondaryContainer,
+                    )
+                }
+            }
+        }
+        is PairingUiState.Connected -> {
+            Surface(
+                color = scheme.primaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, null, tint = scheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Connected · Two-sided call audio is ready.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+        is PairingUiState.Error -> {
+            Surface(
+                color = scheme.errorContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, null, tint = scheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        pairingState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WirelessStepItem(number: Int, text: String) {
+    val scheme = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.Top) {
+        Box(
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(scheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                number.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -604,10 +1041,9 @@ private fun ScreeningSection(
                 }
                 if (!connected) {
                     add { pos ->
-                        ShizukuPrereqRow(
+                        ShellPrereqRow(
                             shell = shell,
                             position = pos,
-                            open = open,
                             resumed = resumed,
                         )
                     }
@@ -706,33 +1142,45 @@ private fun ScreeningSection(
 }
 
 @Composable
-private fun ShizukuPrereqRow(
+private fun ShellPrereqRow(
     shell: Shell.Status,
     position: CardPosition,
-    open: (Intent) -> Unit,
     resumed: Int = 0,
 ) {
     val context = LocalContext.current
-    val shizukuInstalled = remember(resumed) {
-        runCatching { context.packageManager.getPackageInfo(SHIZUKU, 0) }.isSuccess
-    }
-    val actionable = shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission
+    val reconnecting by ShellAutoStarter.isConnecting.collectAsState()
+    val paired = remember(resumed, shell) { ShellAutoStarter.isPaired(context) }
     val blocked = shell == Shell.Status.NoCallAudio
-    val subtitle = when (shell) {
-        Shell.Status.NotRunning -> if (shizukuInstalled) "Start Shizuku to enable" else "Install Shizuku to enable"
-        Shell.Status.NeedsPermission -> "Allow Tring++ in Shizuku"
-        Shell.Status.Starting -> "Connecting…"
-        Shell.Status.NoCallAudio -> "Device won't share call audio"
-        Shell.Status.Ready -> null
+    val busy = reconnecting || shell == Shell.Status.Starting
+    val actionable = !blocked && !busy && (shell == Shell.Status.NotRunning || shell == Shell.Status.NeedsPermission)
+    val title = when {
+        blocked -> "Call audio"
+        shell == Shell.Status.NeedsPermission -> "Allow Tring++ in Shizuku"
+        paired -> if (busy) "Reconnecting…" else "Call audio paused"
+        else -> "Wireless setup"
     }
-    val action = when (shell) {
-        Shell.Status.NotRunning -> if (shizukuInstalled) "Open" else "Get"
-        Shell.Status.NeedsPermission -> "Allow"
-        else -> null
+    val subtitle = when {
+        blocked -> "Device won't share call audio"
+        shell == Shell.Status.NeedsPermission -> "Shizuku is running — tap to allow"
+        busy -> "Connecting…"
+        paired -> "Turn on Wi-Fi or toggle Wireless debugging to reconnect"
+        else -> "Finish one-time 30-second setup to enable"
+    }
+    val action = when {
+        blocked -> null
+        busy -> null
+        shell == Shell.Status.NeedsPermission -> "Allow"
+        paired -> "Reconnect"
+        else -> "Start"
     }
     SettingsActionRow(
-        icon = if (blocked) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Shield,
-        title = if (blocked) "Call audio" else "Shizuku",
+        icon = when {
+            blocked -> Icons.AutoMirrored.Rounded.VolumeOff
+            shell == Shell.Status.NeedsPermission -> Icons.Rounded.Shield
+            paired -> Icons.Rounded.Refresh
+            else -> Icons.Rounded.Wifi
+        },
+        title = title,
         subtitle = subtitle,
         trailingText = action,
         enabled = actionable,
@@ -753,11 +1201,10 @@ private fun ShizukuPrereqRow(
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
         onClick = {
-            if (shell == Shell.Status.NeedsPermission) {
-                Shell.askPermission()
-            } else {
-                val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU)
-                open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_PAGE)))
+            when {
+                shell == Shell.Status.NeedsPermission -> Shell.askPermission()
+                paired -> ShellAutoStarter.tryAutoStartAsync(context)
+                else -> startWirelessPairingAndOpenSettings(context)
             }
         },
     )
@@ -765,7 +1212,7 @@ private fun ShizukuPrereqRow(
 
 /** Active-call assistant: IVR Menu Organizer + Hold for Me toggle, prerequisites, and saved menu cache. */
 @Composable
-private fun CallAssistSection(resumed: Int, open: (Intent) -> Unit) {
+private fun CallAssistSection(resumed: Int) {
     val context = LocalContext.current
     val haptics = rememberSettingsHaptics()
     val scope = rememberCoroutineScope()
@@ -783,7 +1230,7 @@ private fun CallAssistSection(resumed: Int, open: (Intent) -> Unit) {
 
     val rows = buildList<@Composable (CardPosition) -> Unit> {
         if (!connected) {
-            add { pos -> ShizukuPrereqRow(shell = shell, position = pos, open = open, resumed = resumed) }
+            add { pos -> ShellPrereqRow(shell = shell, position = pos, resumed = resumed) }
         }
         if (!speechSupported) {
             add { pos ->
@@ -1089,8 +1536,167 @@ internal fun VoicemailRow(
     )
 }
 
-/** Pure readiness check: Shizuku is the sole backend for two-sided call recording. */
+@Composable
+internal fun ManualPairingDialog(
+    pairingState: PairingUiState,
+    onPair: (port: Int, code: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var portText by remember {
+        mutableStateOf((pairingState as? PairingUiState.CodeReady)?.port?.toString().orEmpty())
+    }
+    var codeText by remember { mutableStateOf("") }
+    val busy = pairingState is PairingUiState.Pairing || pairingState is PairingUiState.Connecting
+    val parsed = parseManualPairingInput(portText, codeText)
+
+    LaunchedEffect(pairingState) {
+        when (pairingState) {
+            is PairingUiState.CodeReady -> {
+                if (portText.isBlank()) portText = pairingState.port.toString()
+            }
+            is PairingUiState.Connected -> onDismiss()
+            else -> Unit
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!busy) {
+                if (pairingState is PairingUiState.Error) AdbPairingService.resetState()
+                onDismiss()
+            }
+        },
+        title = { Text("Enter port & pairing code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Open Wireless debugging → Pair device with pairing code, then enter the 5-digit port and 6-digit code shown on screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { next -> portText = next.filter(Char::isDigit).take(5) },
+                    label = { Text("Port (e.g. 37821)") },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = codeText,
+                    onValueChange = { next -> codeText = next.filter(Char::isDigit).take(6) },
+                    label = { Text("6-digit pairing code") },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (busy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LoadingIndicator(Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (pairingState is PairingUiState.Pairing) "Pairing…" else "Connecting…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (pairingState is PairingUiState.Error) {
+                    Text(
+                        pairingState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && parsed != null,
+                onClick = { parsed?.let { (port, code) -> onPair(port, code) } },
+            ) { Text("Pair") }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    if (pairingState is PairingUiState.Error) AdbPairingService.resetState()
+                    onDismiss()
+                },
+            ) { Text("Cancel") }
+        },
+    )
+}
+
+/**
+ * Starts the pairing notification service and deep-links straight to Developer options / Wireless
+ * debugging without gating on `development_settings_enabled` (which Android 17 can redact).
+ */
+internal fun startWirelessPairingAndOpenSettings(context: Context) {
+    AdbPairingService.startSearch(context)
+    openWirelessDebugging(context)
+}
+
+/** Opens Developer options (where Wireless debugging lives), falling back safely if unavailable. */
+internal fun openWirelessDebugging(context: Context) {
+    val candidates = listOf(
+        Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+        Intent(Settings.ACTION_DEVICE_INFO_SETTINGS),
+        Intent(Settings.ACTION_SETTINGS),
+    )
+    for (intent in candidates) {
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+}
+
+/** Opens About phone so users can enable Developer options via Build number if needed. */
+internal fun openAboutPhone(context: Context) {
+    val candidates = listOf(
+        Intent(Settings.ACTION_DEVICE_INFO_SETTINGS),
+        Intent(Settings.ACTION_SETTINGS),
+    )
+    for (intent in candidates) {
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+}
+
+internal fun connectedBackendLabel(backend: Shell.Backend): String = when (backend) {
+    Shell.Backend.BuiltIn -> "Two-sided call audio · Built-in"
+    Shell.Backend.Shizuku -> "Two-sided call audio · Shizuku"
+    Shell.Backend.None -> "Two-sided call audio"
+}
+
+internal fun connectedPillLabel(backend: Shell.Backend): String = when (backend) {
+    Shell.Backend.BuiltIn -> "Connected · Built-in"
+    Shell.Backend.Shizuku -> "Connected · Shizuku"
+    Shell.Backend.None -> "Connected"
+}
+
+/** Only show the quiet "Already use Shizuku?" fallback when Shizuku is installed or needs approval. */
+internal fun shouldShowShizukuFallback(
+    shellStatus: Shell.Status,
+    shizukuInstalled: Boolean,
+): Boolean = shellStatus != Shell.Status.Ready && (shizukuInstalled || shellStatus == Shell.Status.NeedsPermission)
+
+/** Parses manual Wireless Debugging port (`1..65535`) and 6-digit pairing code. */
+internal fun parseManualPairingInput(portText: String, codeText: String): Pair<Int, String>? {
+    val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+    val digits = codeText.filter(Char::isDigit)
+    if (digits.length != 6) return null
+    return port to digits
+}
+
+/** Pure readiness check for dual-backend call recording (built-in Wireless Debugging or Shizuku). */
+internal fun isRecordingReady(
+    shellStatus: Shell.Status,
+    backend: Shell.Backend = if (shellStatus == Shell.Status.Ready) Shell.Backend.BuiltIn else Shell.Backend.None,
+): Boolean = shellStatus == Shell.Status.Ready && backend != Shell.Backend.None
+
+/** Backward-compatible boolean overload for shell readiness checks. */
 internal fun isRecordingReady(shizukuReady: Boolean): Boolean = shizukuReady
 
-/** Whether Tring++ is ready to record calls via Shizuku. */
-fun recordingReady(): Boolean = isRecordingReady(Shell.status.value == Shell.Status.Ready)
+/** Whether Tring++ is ready to record calls via either built-in Wireless Debugging or Shizuku. */
+fun recordingReady(): Boolean = isRecordingReady(Shell.status.value, Shell.backend.value)

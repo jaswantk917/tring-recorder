@@ -3,7 +3,6 @@ package io.github.jaswantk917.tring.recorder
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -48,7 +47,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -57,8 +55,12 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shop
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -75,6 +77,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -96,6 +99,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
+import io.github.jaswantk917.tring.recorder.adb.AdbPairingService
+import io.github.jaswantk917.tring.recorder.adb.PairingUiState
+import io.github.jaswantk917.tring.recorder.adb.ShellAutoStarter
 import kotlinx.coroutines.delay
 
 private val onboardingShapes = listOf(
@@ -104,7 +110,6 @@ private val onboardingShapes = listOf(
 )
 
 private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
-private const val SHIZUKU_URL = "https://shizuku.rikka.app/download/"
 
 /** Live snapshot of Tring++ setup progress, passed in or derived from the current Context. */
 data class RecorderOnboardingState(
@@ -114,16 +119,21 @@ data class RecorderOnboardingState(
     val contactsGranted: Boolean,
     val shizukuInstalled: Boolean,
     val shizukuStatus: Shell.Status,
+    val shellBackend: Shell.Backend = if (shizukuStatus == Shell.Status.Ready) Shell.Backend.BuiltIn else Shell.Backend.None,
+    val wirelessPaired: Boolean = false,
+    val pairingState: PairingUiState = PairingUiState.Idle,
+    val reconnecting: Boolean = false,
 ) {
-    val shizukuReady: Boolean get() = shizukuStatus == Shell.Status.Ready
-    val recordingReady: Boolean get() = isRecordingReady(shizukuReady = shizukuReady)
+    val shellReady: Boolean get() = shizukuStatus == Shell.Status.Ready && shellBackend != Shell.Backend.None
+    val shizukuReady: Boolean get() = shellReady
+    val recordingReady: Boolean get() = isRecordingReady(shizukuStatus, shellBackend)
 }
 
 /**
  * 3-step Material 3 Expressive onboarding for Tring++ (designed for alt-store & sideload users):
  * 0. Welcome & offline capabilities
  * 1. Companion Tring app check + explicit Play Store & GitHub install links
- * 2. Shizuku & permissions setup (2-sided call recording, Tap & Talk, Voicemail, screening & Hold for Me)
+ * 2. Built-in Wireless setup & permissions (2-sided call recording, Tap & Talk, Voicemail, screening & Hold for Me)
  */
 @Composable
 internal fun RecorderOnboarding(
@@ -135,15 +145,22 @@ internal fun RecorderOnboarding(
 ) {
     val context = LocalContext.current
     val shell by Shell.status.collectAsState()
-    val state = stateOverride ?: remember(resumed, shell) {
+    val backend by Shell.backend.collectAsState()
+    val pairingState by AdbPairingService.state.collectAsState()
+    val reconnecting by ShellAutoStarter.isConnecting.collectAsState()
+    val state = stateOverride ?: remember(resumed, shell, backend, pairingState, reconnecting) {
         fun has(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
         RecorderOnboardingState(
             tringInstalled = TringLink.isInstalled(context),
             micGranted = has(Manifest.permission.RECORD_AUDIO),
             notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || has(Manifest.permission.POST_NOTIFICATIONS),
             contactsGranted = has(Manifest.permission.READ_CONTACTS),
-            shizukuInstalled = runCatching { context.packageManager.getPackageInfo(SHIZUKU_PKG, 0) }.isSuccess,
+            shizukuInstalled = Shell.isShizukuInstalled(context),
             shizukuStatus = shell,
+            shellBackend = backend,
+            wirelessPaired = ShellAutoStarter.isPaired(context),
+            pairingState = pairingState,
+            reconnecting = reconnecting,
         )
     }
     val scheme = MaterialTheme.colorScheme
@@ -151,6 +168,7 @@ internal fun RecorderOnboarding(
     val haptics = LocalHapticFeedback.current
     var step by rememberSaveable { mutableIntStateOf(initialStep.coerceIn(0, 2)) }
     var previous by remember { mutableIntStateOf(step) }
+    var manualPairingOpen by remember { mutableStateOf(false) }
 
     fun goTo(next: Int) {
         previous = step
@@ -219,11 +237,16 @@ internal fun RecorderOnboarding(
                             onInstallGitHub = { TringLink.openGitHub(context) },
                             onOpenTring = { TringLink.openTring(context) },
                         )
-                        else -> ShizukuSetupStep(
+                        else -> WirelessSetupStep(
                             state = state,
-                            onOpenOrInstallShizuku = {
-                                val launch = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG)
-                                open(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_URL)))
+                            onStartPairing = { startWirelessPairingAndOpenSettings(context) },
+                            onOpenWirelessDebugging = { openWirelessDebugging(context) },
+                            onStopPairing = { AdbPairingService.stopSearch(context) },
+                            onOpenManualPairing = { manualPairingOpen = true },
+                            onReconnect = { ShellAutoStarter.tryAutoStartAsync(context) },
+                            onOpenAboutPhone = { openAboutPhone(context) },
+                            onOpenShizuku = {
+                                context.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG)?.let(::open)
                             },
                             onAllowShizuku = Shell::askPermission,
                             onAskMic = { onAskPermission(Manifest.permission.RECORD_AUDIO) },
@@ -304,35 +327,74 @@ internal fun RecorderOnboarding(
                     }
                 }
                 else -> {
-                    val ready = state.shizukuReady
+                    val ready = state.shellReady
                     val needsPerm = state.shizukuStatus == Shell.Status.NeedsPermission
+                    val listening = state.pairingState is PairingUiState.Searching || state.pairingState is PairingUiState.CodeReady
+                    val busy = state.pairingState is PairingUiState.Pairing || state.pairingState is PairingUiState.Connecting || state.reconnecting
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (needsPerm) {
-                            Button(
-                                onClick = {
+                        when {
+                            ready -> {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        onDone()
+                                    },
+                                    contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
+                                    modifier = Modifier.fillMaxWidth().height(58.dp),
+                                ) { Text("Start using Tring++", style = MaterialTheme.typography.titleMedium) }
+                            }
+                            needsPerm -> {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                        Shell.askPermission()
+                                    },
+                                    contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
+                                    modifier = Modifier.fillMaxWidth().height(58.dp),
+                                ) { Text("Allow Tring++ in Shizuku", style = MaterialTheme.typography.titleMedium) }
+                                TextButton(onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                    Shell.askPermission()
-                                },
-                                contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
-                                modifier = Modifier.fillMaxWidth().height(58.dp),
-                            ) { Text("Allow Tring++ in Shizuku", style = MaterialTheme.typography.titleMedium) }
-                            TextButton(onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                onDone()
-                            }) { Text("Finish without Shizuku") }
-                        } else {
-                            Button(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                                     onDone()
-                                },
-                                contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
-                                modifier = Modifier.fillMaxWidth().height(58.dp),
-                            ) {
-                                Text(
-                                    if (ready) "Start using Tring++" else "Finish (set up Shizuku later)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
+                                }) { Text("Set up later") }
+                            }
+                            state.wirelessPaired && state.pairingState is PairingUiState.Idle -> {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                        ShellAutoStarter.tryAutoStartAsync(context)
+                                    },
+                                    enabled = !busy,
+                                    contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
+                                    modifier = Modifier.fillMaxWidth().height(58.dp),
+                                ) { Text(if (busy) "Connecting…" else "Reconnect", style = MaterialTheme.typography.titleMedium) }
+                                TextButton(onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    onDone()
+                                }) { Text("Set up later") }
+                            }
+                            else -> {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                        if (listening) openWirelessDebugging(context) else startWirelessPairingAndOpenSettings(context)
+                                    },
+                                    enabled = !busy,
+                                    contentPadding = ButtonDefaults.contentPaddingFor(58.dp),
+                                    modifier = Modifier.fillMaxWidth().height(58.dp),
+                                ) {
+                                    Text(
+                                        when {
+                                            busy -> "Connecting…"
+                                            listening -> "Open Wireless debugging"
+                                            else -> "Start pairing"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    onDone()
+                                }) { Text("Set up later") }
                             }
                         }
                     }
@@ -340,6 +402,14 @@ internal fun RecorderOnboarding(
             }
             Spacer(Modifier.height(6.dp))
         }
+    }
+
+    if (manualPairingOpen) {
+        ManualPairingDialog(
+            pairingState = state.pairingState,
+            onPair = { port, code -> AdbPairingService.pairManual(context, port, code) },
+            onDismiss = { manualPairingOpen = false },
+        )
     }
 }
 
@@ -605,9 +675,15 @@ private fun CompanionBenefitRow(icon: ImageVector, title: String, detail: String
 }
 
 @Composable
-private fun ShizukuSetupStep(
+private fun WirelessSetupStep(
     state: RecorderOnboardingState,
-    onOpenOrInstallShizuku: () -> Unit,
+    onStartPairing: () -> Unit,
+    onOpenWirelessDebugging: () -> Unit,
+    onStopPairing: () -> Unit,
+    onOpenManualPairing: () -> Unit,
+    onReconnect: () -> Unit,
+    onOpenAboutPhone: () -> Unit,
+    onOpenShizuku: () -> Unit,
     onAllowShizuku: () -> Unit,
     onAskMic: () -> Unit,
     onAskNotifications: () -> Unit,
@@ -616,50 +692,148 @@ private fun ShizukuSetupStep(
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val shell = state.shizukuStatus
-    val running = shell != Shell.Status.NotRunning
-    val connected = state.shizukuReady
+    val connected = state.shellReady
+    val listening = state.pairingState is PairingUiState.Searching || state.pairingState is PairingUiState.CodeReady
+    val busy = state.pairingState is PairingUiState.Pairing || state.pairingState is PairingUiState.Connecting || state.reconnecting
     val showNotes = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val showReconnectOnly = !connected && state.wirelessPaired && state.pairingState is PairingUiState.Idle
 
-    val shizukuRows = listOf<@Composable (Shape) -> Unit>(
-        { shape ->
-            OnboardCheckRow(
-                icon = Icons.Rounded.Bolt,
-                title = if (state.shizukuInstalled) "Start Shizuku" else "Install Shizuku",
-                detail = when {
-                    running -> "Shizuku service is running."
-                    state.shizukuInstalled -> "Open Shizuku and start via Wireless Debugging."
-                    else -> "Free open-source helper — enables 2-sided call audio without root."
-                },
-                badge = "Required",
-                done = running,
-                actionLabel = if (state.shizukuInstalled) "Open" else "Get",
-                shape = shape,
-            ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onOpenOrInstallShizuku() }
-        },
-        { shape ->
-            OnboardCheckRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "Allow Tring++ in Shizuku",
-                detail = when (shell) {
-                    Shell.Status.Ready -> if (CallAssist.IVR_ENABLED) {
-                        "Connected! 2-sided call recording, Tap & Talk, Voicemail, screening & IVR are ready."
-                    } else {
-                        "Connected! 2-sided call recording, Tap & Talk, Voicemail & screening are ready."
+    val primaryRows = buildList<@Composable (Shape) -> Unit> {
+        when {
+            connected -> {
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.CheckCircle,
+                        title = connectedPillLabel(state.shellBackend),
+                        detail = if (CallAssist.IVR_ENABLED) {
+                            "${connectedBackendLabel(state.shellBackend)} — 2-sided call recording, Tap & Talk, Voicemail, screening & IVR are ready."
+                        } else {
+                            "${connectedBackendLabel(state.shellBackend)} — 2-sided call recording, Tap & Talk, Voicemail & screening are ready."
+                        },
+                        badge = "Ready",
+                        done = true,
+                        actionLabel = null,
+                        shape = shape,
+                    ) {}
+                }
+            }
+            showReconnectOnly -> {
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.Refresh,
+                        title = if (busy) "Reconnecting…" else "Reconnect call audio",
+                        detail = "Turn on Wi-Fi or toggle Wireless debugging to reconnect.",
+                        badge = "Paired",
+                        done = false,
+                        actionLabel = if (busy) "…" else "Reconnect",
+                        enabled = !busy,
+                        shape = shape,
+                    ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onReconnect() }
+                }
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.Wifi,
+                        title = "Pair again",
+                        detail = "Start Wireless setup or enter a new port & 6-digit code manually.",
+                        badge = "Wireless setup",
+                        done = false,
+                        actionLabel = "Manual",
+                        enabled = !busy,
+                        shape = shape,
+                    ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onOpenManualPairing() }
+                }
+            }
+            else -> {
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.Wifi,
+                        title = "1 · Start pairing",
+                        detail = "Starts Tring++'s code notification and opens Developer options → Wireless debugging.",
+                        badge = "Step 1",
+                        done = listening || busy,
+                        actionLabel = if (listening) "Open" else "Start",
+                        enabled = !busy,
+                        shape = shape,
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        if (listening) onOpenWirelessDebugging() else onStartPairing()
                     }
-                    Shell.Status.NoCallAudio -> "Connected, though this device restricts call audio."
-                    Shell.Status.Starting -> "Connecting to Shizuku…"
-                    else -> "One tap once Shizuku is running."
-                },
-                badge = "Required",
-                done = connected,
-                actionLabel = "Allow",
-                enabled = shell == Shell.Status.NeedsPermission,
-                shape = shape,
-            ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAllowShizuku() }
-        },
-    )
+                }
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.Pin,
+                        title = "2 · Pair with 6-digit code",
+                        detail = "Tick \"Always allow on this network\", tap Pair device with pairing code, and type the 6-digit code in Tring++'s notification.",
+                        badge = "Step 2",
+                        done = state.pairingState is PairingUiState.Connecting || connected,
+                        actionLabel = "Manual",
+                        enabled = !busy,
+                        shape = shape,
+                    ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onOpenManualPairing() }
+                }
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "3 · Ready automatically",
+                        detail = when (shell) {
+                            Shell.Status.NoCallAudio -> "Connected, though this device restricts call audio."
+                            else -> "Status flips to Connected — unlocks 2-sided call recording, Tap & Talk & Voicemail, and auto-reconnects after reboots on Wi-Fi."
+                        },
+                        badge = "Step 3",
+                        done = connected,
+                        actionLabel = null,
+                        enabled = false,
+                        shape = shape,
+                    ) {}
+                }
+            }
+        }
+    }
+
+    val fallbackRows = buildList<@Composable (Shape) -> Unit> {
+        if (shouldShowShizukuFallback(shell, state.shizukuInstalled)) {
+            if (shell == Shell.Status.NeedsPermission) {
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.Shield,
+                        title = "Allow Tring++ in Shizuku",
+                        detail = "Shizuku is already running on this phone — one tap to connect.",
+                        badge = "Shizuku",
+                        done = false,
+                        actionLabel = "Allow",
+                        shape = shape,
+                    ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAllowShizuku() }
+                }
+            } else {
+                add { shape ->
+                    OnboardCheckRow(
+                        icon = Icons.Rounded.Shield,
+                        title = "Already use Shizuku?",
+                        detail = "Open Shizuku to connect instead of built-in Wireless setup.",
+                        badge = "Optional",
+                        done = false,
+                        actionLabel = "Open",
+                        shape = shape,
+                    ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onOpenShizuku() }
+                }
+            }
+        }
+    }
 
     val optionalRows = buildList<@Composable (Shape) -> Unit> {
+        if (showNotes) {
+            add { shape ->
+                OnboardCheckRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "Notifications",
+                    detail = "Shows the 6-digit pairing code prompt and saved-call alerts.",
+                    badge = "Recommended",
+                    done = state.notificationsGranted,
+                    actionLabel = "Allow",
+                    shape = shape,
+                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskNotifications() }
+            }
+        }
         add { shape ->
             OnboardCheckRow(
                 icon = Icons.Rounded.Mic,
@@ -670,19 +844,6 @@ private fun ShizukuSetupStep(
                 actionLabel = "Allow",
                 shape = shape,
             ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskMic() }
-        }
-        if (showNotes) {
-            add { shape ->
-                OnboardCheckRow(
-                    icon = Icons.Rounded.Notifications,
-                    title = "Notifications",
-                    detail = "Lets you know when a call recording is saved.",
-                    badge = "Recommended",
-                    done = state.notificationsGranted,
-                    actionLabel = "Allow",
-                    shape = shape,
-                ) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); onAskNotifications() }
-            }
         }
         add { shape ->
             OnboardCheckRow(
@@ -707,36 +868,82 @@ private fun ShizukuSetupStep(
             Row(
                 Modifier
                     .clip(CircleShape)
-                    .background(scheme.tertiaryContainer)
+                    .background(if (connected) scheme.primaryContainer else scheme.tertiaryContainer)
                     .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.Bolt, null, tint = scheme.onTertiaryContainer, modifier = Modifier.size(15.dp))
+                Icon(
+                    if (connected) Icons.Rounded.CheckCircle else Icons.Rounded.Wifi,
+                    null,
+                    tint = if (connected) scheme.onPrimaryContainer else scheme.onTertiaryContainer,
+                    modifier = Modifier.size(15.dp),
+                )
                 Spacer(Modifier.width(5.dp))
-                Text("Powered by Shizuku", style = MaterialTheme.typography.labelMedium, color = scheme.onTertiaryContainer)
+                Text(
+                    if (connected) connectedPillLabel(state.shellBackend) else "Built-in · No extra apps",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (connected) scheme.onPrimaryContainer else scheme.onTertiaryContainer,
+                )
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                if (connected) "Call recording is ready" else "Connect Shizuku",
+                when {
+                    connected -> "Call recording is ready"
+                    showReconnectOnly -> "Reconnect call audio"
+                    else -> "Wireless setup"
+                },
                 style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center,
                 color = scheme.onSurface,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (CallAssist.IVR_ENABLED) {
-                    "Connect Shizuku once for 2-sided call recording, Tap & Talk, Voicemail, live screening, IVR menus, and Hold for Me — no root needed."
-                } else {
-                    "Connect Shizuku once for 2-sided call recording, Tap & Talk, Voicemail, live screening, and Hold for Me — no root needed."
+                when {
+                    connected -> if (CallAssist.IVR_ENABLED) {
+                        "2-sided call recording, Tap & Talk, Voicemail, live screening, IVR menus, and Hold for Me are unlocked."
+                    } else {
+                        "2-sided call recording, Tap & Talk, Voicemail, live screening, and Hold for Me are unlocked."
+                    }
+                    showReconnectOnly -> "Already paired on this phone. Turn on Wi-Fi or toggle Wireless debugging to reconnect."
+                    else -> "Takes ~30 seconds once on Wi-Fi — unlocks 2-sided call recording, Tap & Talk, and Voicemail with zero extra apps."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+
+            if (!connected && state.pairingState !is PairingUiState.Idle) {
+                PairingStatusBanner(
+                    pairingState = state.pairingState,
+                    onStop = onStopPairing,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                shizukuRows.forEachIndexed { idx, row -> row(cardShape(cardPosition(idx, shizukuRows.size))) }
+                primaryRows.forEachIndexed { idx, row -> row(cardShape(cardPosition(idx, primaryRows.size))) }
+            }
+
+            if (!connected && !showReconnectOnly) {
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onOpenAboutPhone()
+                }) {
+                    Text(
+                        "No Developer options? Open About phone → tap Build number 7 times",
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            if (fallbackRows.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    fallbackRows.forEachIndexed { idx, row -> row(cardShape(cardPosition(idx, fallbackRows.size))) }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -763,7 +970,7 @@ private fun OnboardCheckRow(
     detail: String,
     badge: String,
     done: Boolean,
-    actionLabel: String,
+    actionLabel: String?,
     shape: Shape,
     enabled: Boolean = true,
     onAction: () -> Unit,
@@ -771,12 +978,13 @@ private fun OnboardCheckRow(
     val scheme = MaterialTheme.colorScheme
     val iconBg by animateColorAsState(if (done) scheme.primary else scheme.surfaceContainerHighest, label = "ob-bg")
     val iconTint by animateColorAsState(if (done) scheme.onPrimary else scheme.onSurfaceVariant, label = "ob-tint")
+    val clickableRow = enabled && !done && actionLabel != null
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(scheme.surfaceContainerLow)
-            .clickable(enabled = enabled && !done, onClick = onAction)
+            .clickable(enabled = clickableRow, onClick = onAction)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -791,7 +999,7 @@ private fun OnboardCheckRow(
                 Text(
                     badge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (badge == "Required" || badge == "Recommended") scheme.primary else scheme.onSurfaceVariant,
+                    color = if (badge == "Required" || badge == "Recommended" || badge.startsWith("Step")) scheme.primary else scheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
@@ -799,7 +1007,7 @@ private fun OnboardCheckRow(
             Spacer(Modifier.height(2.dp))
             Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
-        if (!done) {
+        if (!done && actionLabel != null) {
             Spacer(Modifier.width(8.dp))
             FilledTonalButton(onClick = onAction, enabled = enabled, modifier = Modifier.heightIn(min = 38.dp)) {
                 Text(actionLabel)

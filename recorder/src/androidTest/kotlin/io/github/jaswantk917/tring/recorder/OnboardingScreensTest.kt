@@ -83,13 +83,14 @@ class OnboardingScreensTest {
         rule.onNodeWithText("Skip for now").performClick()
         rule.mainClock.autoAdvance = true
         rule.waitForIdle()
-        rule.onNodeWithText("Connect Shizuku").assertIsDisplayed()
-        rule.onNodeWithText("Install Shizuku").assertIsDisplayed()
-        rule.onNodeWithText("Allow Tring++ in Shizuku").assertIsDisplayed()
+        rule.onNodeWithText("Wireless setup").assertIsDisplayed()
+        rule.onNodeWithText("1 · Start pairing").assertIsDisplayed()
+        rule.onNodeWithText("2 · Pair with 6-digit code").assertIsDisplayed()
         rule.onNodeWithText("Contacts").performScrollTo().assertIsDisplayed()
-        assertClearOfNavBar("Finish (set up Shizuku later)")
+        rule.onNodeWithText("Start pairing").assertIsDisplayed()
+        assertClearOfNavBar("Set up later")
         rule.mainClock.autoAdvance = false
-        snap("tringpp-onboard-3-shizuku")
+        snap("tringpp-onboard-3-wireless")
     }
 
     @Test

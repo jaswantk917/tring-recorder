@@ -9,6 +9,10 @@
 # ONNX Runtime (clearer transcripts): its native code finds these Java classes by name
 -keep class ai.onnxruntime.** { *; }
 
-# Shizuku starts the shell service by its class name, in a process of its own
+# Built-in Wireless Debugging daemon & Shizuku shell service: launched by class name in app_process
+-keep class io.github.jaswantk917.tring.recorder.adb.ShellDaemonMain {
+    public static void main(java.lang.String[]);
+}
+-keep class io.github.jaswantk917.tring.recorder.adb.ShellBridgeProvider { *; }
 -keep class io.github.jaswantk917.tring.recorder.ShellService { *; }
 -keep class io.github.jaswantk917.tring.recorder.IScreenShell** { *; }
