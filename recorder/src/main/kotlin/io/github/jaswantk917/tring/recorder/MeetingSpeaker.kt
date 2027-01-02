@@ -36,6 +36,11 @@ class MeetingSpeaker(context: Context) {
             English -> Locale.forLanguageTag("en-IN")
             Hindi -> Locale.forLanguageTag("hi-IN")
         }
+
+        companion object {
+            fun parse(value: String?): VoiceLang =
+                entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: Auto
+        }
     }
 
     data class SpeechClip(val pcm: ByteArray, val recordedVoice: Boolean)
@@ -50,17 +55,20 @@ class MeetingSpeaker(context: Context) {
         ready.complete(status == TextToSpeech.SUCCESS)
     }
 
-    /** Pre-synthesizes unrecorded quick replies for [callContext] so 1-tap replies play immediately. */
-    suspend fun prewarm(callContext: MeetingReplies.CallContext) {
+    /** Pre-synthesizes unrecorded quick replies for [callContext] in [lang] so 1-tap replies play immediately. */
+    suspend fun prewarm(
+        callContext: MeetingReplies.CallContext,
+        lang: VoiceLang = VoiceLang.Auto,
+    ) {
         if (closed) return
         val ok = withTimeoutOrNull(INIT_MS) { ready.await() } == true
         if (!ok || closed) return
-        for (reply in MeetingReplies.forContext(callContext)) {
+        for (reply in MeetingReplies.forContext(app, callContext)) {
             if (closed) return
             if (MeetingReplies.isRecorded(app, reply.id)) continue
-            val key = cacheKey(reply.spoken, VoiceLang.Auto)
+            val key = cacheKey(reply.spoken, lang)
             if (cache.containsKey(key)) continue
-            synthesizeLocked(reply.spoken, VoiceLang.Auto)?.let { cache[key] = it }
+            synthesizeLocked(reply.spoken, lang)?.let { cache[key] = it }
         }
     }
 

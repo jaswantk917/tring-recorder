@@ -63,14 +63,23 @@ object Voicemail {
         val id = ContentUris.parseId(uri)
         Callers.remember(context, id, number, saved)
         Notes(context).apply {
+            val detectedTurns = Turns.fromPcm(audioBytes, them = true)
+            if (detectedTurns.isNotEmpty()) {
+                runCatching { Turns.write(detectedTurns, turnsFile(id)) }
+            }
             // no words: the transcriber has another go at the sound when the app opens
             val structured = lines?.takeIf { it.isNotEmpty() }
             when {
-                structured != null -> saveTranscript(id, structured)
+                structured != null -> saveTranscript(
+                    id = id,
+                    lines = structured,
+                    keepSides = meeting || structured.any { it.them != null },
+                )
                 words.isNotBlank() -> saveTranscript(id, listOf(Line(null, 0, words)))
             }
-            markMessage(id)
+            if (meeting) markTapTalk(id) else markMessage(id)
         }
+        UiPrefs.markUnplayed(context, id)
         RecordingsProvider.changed(context)
         val preview = lines?.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.text } ?: words
         notify(context, id, who, preview, meeting)

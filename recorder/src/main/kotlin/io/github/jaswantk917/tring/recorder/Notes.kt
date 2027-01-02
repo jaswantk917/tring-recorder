@@ -5,20 +5,40 @@ import java.io.File
 
 /**
  * One line of a transcript: when it starts (ms), the words, and how sure the model was of them
- * (0..1). [them] stays null: telling the two voices apart was too often wrong (2026-11-23).
+ * (0..1). For regular recorded calls [them] stays null (telling voices apart acoustically was
+ * often wrong); for interactive Tap & Talk transcripts (`#Sided`), [them] is exact (`true` for
+ * the caller, `false` for replies you spoke).
  */
 data class Line(val them: Boolean?, val atMs: Int, val text: String, val confidence: Float = 1f) {
     /** heard too poorly to trust: on real calls these are mostly guesses */
     val unsure get() = confidence < UNSURE
 
+    /** Display text for a 2-sided chat bubble (strips redundant "You: " prefix on your own bubble). */
+    val bubbleText: String
+        get() = if (them == false) text.removePrefix("You: ").removePrefix("You:").trim() else text.trim()
+
     companion object {
         const val UNSURE = 0.5f
 
-        /** a saved row, its side ignored; null for one written before confidences were kept */
-        fun read(row: String): Line? {
+        /**
+         * Reads a saved transcript row. By default ([keepSide] = false) speaker tags are ignored
+         * for backward compatibility with regular calls; pass [keepSide] = true for `#Sided`
+         * Tap & Talk transcripts where speaker side is known exactly. Returns null for legacy rows
+         * written before confidences were kept.
+         */
+        fun read(row: String, keepSide: Boolean = false): Line? {
             val parts = row.split('\t', limit = 4)
             if (parts.size != 4) return null
-            return Line(null, parts[1].toIntOrNull() ?: 0, parts[3], parts[2].toFloatOrNull() ?: 0f)
+            val side = if (keepSide) {
+                when (parts[0]) {
+                    "T" -> true
+                    "Y" -> false
+                    else -> null
+                }
+            } else {
+                null
+            }
+            return Line(side, parts[1].toIntOrNull() ?: 0, parts[3], parts[2].toFloatOrNull() ?: 0f)
         }
     }
 }
@@ -32,8 +52,16 @@ data class Minute(val index: Int, val lines: List<Line>) {
 
         fun of(lines: List<Line>) = lines.groupBy { it.atMs / MS }.map { (index, heard) -> Minute(index, heard) }
 
-        /** the transcript to paste somewhere: a plain paragraph per minute */
-        fun plain(lines: List<Line>) = of(lines).joinToString("\n\n") { minute -> minute.lines.joinToString(" ") { it.text.trim() } }
+        /** the transcript to paste somewhere: turn-by-turn for 2-sided Tap & Talk chats, else one paragraph per minute */
+        fun plain(lines: List<Line>): String {
+            if (lines.any { it.them != null }) {
+                return lines.mapNotNull { line ->
+                    val clean = line.text.trim()
+                    if (clean.isEmpty()) null else clean
+                }.joinToString("\n")
+            }
+            return of(lines).joinToString("\n\n") { minute -> minute.lines.joinToString(" ") { it.text.trim() } }
+        }
     }
 }
 
@@ -42,8 +70,8 @@ data class Minute(val index: Int, val lines: List<Line>) {
  * end of the call), the transcript, and the summary. In the app's private files, keyed by the
  * recording's MediaStore id, so they go when the app does.
  */
-class Notes(private val context: Context, root: File? = null) {
-    private val dir = File(root ?: context.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp", "tring-preview"), "notes").apply { mkdirs() }
+class Notes(private val context: Context?, root: File? = null) {
+    private val dir = File(root ?: context?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp", "tring-preview"), "notes").apply { mkdirs() }
 
     fun turnsFile(id: Long) = File(dir, "$id.turns")
     fun turns(id: Long) = Turns.read(turnsFile(id))
@@ -51,19 +79,29 @@ class Notes(private val context: Context, root: File? = null) {
     fun transcript(id: Long): List<Line>? {
         val file = File(dir, "$id.transcript")
         if (!file.exists()) return null
-        // a "#" line is the model's name, which an early 1.11 wrote first
-        // an old row makes the whole transcript due again, so short or unsure calls aren't summarised from guesses
-        return file.readLines().filter { it.isNotEmpty() && !it.startsWith("#") }.map { Line.read(it) ?: return null }
+        val raw = file.readLines()
+        val keepSide = raw.any { it == SIDED } || isTapTalk(id)
+        // "#" lines hold metadata (such as #Indic or #Sided); an old 3-column row makes the transcript due again
+        return raw.filter { it.isNotEmpty() && !it.startsWith("#") }.map { Line.read(it, keepSide = keepSide) ?: return null }
     }
 
-    /** [clearer]: written by IndicConformer, which the call screen then doesn't offer again */
-    fun saveTranscript(id: Long, lines: List<Line>, clearer: Boolean = false) {
-        File(dir, "$id.transcript").writeText((if (clearer) "$CLEARER\n" else "") + lines.joinToString("\n") { line ->
+    /**
+     * [clearer]: written by IndicConformer, which the call screen then doesn't offer again.
+     * [keepSides]: preserves exact caller/you speaker sides (`#Sided`) for 2-sided Tap & Talk transcripts.
+     */
+    fun saveTranscript(id: Long, lines: List<Line>, clearer: Boolean = false, keepSides: Boolean = false) {
+        val headers = buildString {
+            if (clearer) append("$CLEARER\n")
+            if (keepSides) append("$SIDED\n")
+        }
+        File(dir, "$id.transcript").writeText(headers + lines.joinToString("\n") { line ->
             "${when (line.them) { true -> "T"; false -> "Y"; null -> "-" }}\t${line.atMs}\t${line.confidence}\t${line.text.replace('\n', ' ').replace('\t', ' ')}"
         })
     }
 
-    fun clearer(id: Long) = File(dir, "$id.transcript").takeIf { it.exists() }?.useLines { it.firstOrNull() } == CLEARER
+    fun clearer(id: Long) = File(dir, "$id.transcript").takeIf { it.exists() }?.useLines { seq ->
+        seq.takeWhile { it.startsWith("#") }.any { it == CLEARER }
+    } == true
 
     /** made again from a transcript written anew */
     fun forgetSummary(id: Long) {
@@ -79,7 +117,7 @@ class Notes(private val context: Context, root: File? = null) {
 
     fun saveSummary(id: Long, text: String) {
         File(dir, "$id.summary").writeText(VERSION + text)
-        RecordingsProvider.changed(context)
+        context?.let(RecordingsProvider::changed)
     }
 
     /** what you've been talking about lately, and the newest call it took in */
@@ -90,19 +128,25 @@ class Notes(private val context: Context, root: File? = null) {
 
     fun saveLately(text: String, newest: Long) = File(dir, "lately").writeText("$VERSION$newest\n$text")
 
-    /** a message a screened caller left, rather than a call you were on */
+    /** a one-way voicemail or screened message a caller left, rather than a call you were on */
     fun isMessage(id: Long) = File(dir, "$id.message").exists()
 
     fun markMessage(id: Long) = File(dir, "$id.message").writeText("")
 
+    /** an interactive Tap & Talk call where you read live captions and spoke replies */
+    fun isTapTalk(id: Long) = File(dir, "$id.taptalk").exists()
+
+    fun markTapTalk(id: Long) = File(dir, "$id.taptalk").writeText("")
+
     fun forget(id: Long) {
-        listOf("turns", "transcript", "summary", "message").forEach { File(dir, "$id.$it").delete() }
+        listOf("turns", "transcript", "summary", "message", "taptalk").forEach { File(dir, "$id.$it").delete() }
     }
 
     private companion object {
         /** bumped whenever the summary prompts change, so older summaries are made again */
         const val VERSION = "v2\n"
-        // a "#" line, which the reader skips
+        // "#" lines, which older readers skip cleanly
         const val CLEARER = "#Indic"
+        const val SIDED = "#Sided"
     }
 }

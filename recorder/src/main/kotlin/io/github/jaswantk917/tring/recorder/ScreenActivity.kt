@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -78,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,6 +136,8 @@ class ScreenActivity : ComponentActivity() {
                         onHangUp = Screening::hangUp,
                         onReply = Screening::reply,
                         onCycleVoiceLang = Screening::cycleVoiceLang,
+                        onDraftChange = Screening::updateDraft,
+                        onGoodbyeAndEnd = Screening::sayGoodbyeAndEnd,
                     )
                 }
             }
@@ -178,6 +182,8 @@ internal fun ScreenPage(
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
     onReply: (text: String, quickReplyId: String?) -> Boolean = { _, _ -> true },
     onCycleVoiceLang: () -> Unit = {},
+    onDraftChange: (String) -> Unit = {},
+    onGoodbyeAndEnd: () -> Boolean = { true },
 ) {
     if (live.stage == Screening.Stage.Meeting) {
         MeetingCallPage(
@@ -186,6 +192,8 @@ internal fun ScreenPage(
             onHangUp = onHangUp,
             onReply = onReply,
             onCycleVoiceLang = onCycleVoiceLang,
+            onDraftChange = onDraftChange,
+            onGoodbyeAndEnd = onGoodbyeAndEnd,
             topPadding = topPadding,
         )
         return
@@ -291,12 +299,25 @@ private fun MeetingCallPage(
     onHangUp: () -> Unit,
     onReply: (text: String, quickReplyId: String?) -> Boolean,
     onCycleVoiceLang: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onGoodbyeAndEnd: () -> Boolean,
     topPadding: androidx.compose.ui.unit.Dp,
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
-    val draft = rememberTextFieldState()
+    val draft = rememberTextFieldState(initialText = live.draft)
     val listState = rememberLazyListState()
+
+    LaunchedEffect(draft) {
+        snapshotFlow { draft.text.toString() }.collect { text ->
+            onDraftChange(text)
+        }
+    }
+    LaunchedEffect(live.ending) {
+        if (live.ending && draft.text.isNotEmpty()) {
+            draft.clearText()
+        }
+    }
 
     val entries = live.entries
     val latestText = entries.lastOrNull()?.text.orEmpty()
@@ -308,10 +329,11 @@ private fun MeetingCallPage(
 
     fun sendDraft() {
         val clean = draft.text.toString().trim()
-        if (clean.isEmpty() || live.replyQueueFull) return
+        if (clean.isEmpty() || live.replyQueueFull || live.ending) return
         if (onReply(clean, null)) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
             draft.clearText()
+            onDraftChange("")
         }
     }
 
@@ -347,9 +369,9 @@ private fun MeetingCallPage(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "Tap & Talk · silent",
+                            if (live.ending) "Saying goodbye…" else "Tap & Talk · silent",
                             style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
+                            color = if (live.ending) scheme.primary else scheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }
@@ -419,20 +441,57 @@ private fun MeetingCallPage(
                     }
                 }
 
-                // Context-aware 1-tap quick replies
-                QuickReplyStrip(
-                    callContext = live.callContext,
-                    enabled = !live.replyQueueFull,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    onSelect = { reply ->
-                        if (onReply(reply.spoken, reply.id)) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    },
-                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
-                )
+                // Context-aware 1-tap quick replies + pinned 1-tap "Bye & end" action
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QuickReplyStrip(
+                        callContext = live.callContext,
+                        enabled = !live.replyQueueFull && !live.ending,
+                        contentPadding = PaddingValues(start = 16.dp, end = 8.dp),
+                        onSelect = { reply ->
+                            if (onReply(reply.spoken, reply.id)) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        Modifier
+                            .padding(end = 16.dp)
+                            .graphicsLayer { alpha = if (live.ending) 0.55f else 1f }
+                            .clip(CircleShape)
+                            .background(scheme.tertiaryContainer)
+                            .border(1.dp, scheme.tertiary.copy(alpha = 0.35f), CircleShape)
+                            .clickable(enabled = !live.ending, role = Role.Button) {
+                                if (onGoodbyeAndEnd()) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.WavingHand,
+                            contentDescription = "Say goodbye and end",
+                            tint = scheme.onTertiaryContainer,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (live.ending) "Ending…" else "Bye & end",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onTertiaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
 
-                AnimatedVisibility(visible = live.replyQueueFull) {
+                AnimatedVisibility(visible = live.replyQueueFull && !live.ending) {
                     Text(
                         "1 reply queued up next — wait a moment to send another",
                         style = MaterialTheme.typography.labelSmall,
@@ -452,10 +511,11 @@ private fun MeetingCallPage(
                     Box(
                         Modifier
                             .height(44.dp)
+                            .graphicsLayer { alpha = if (live.ending) 0.45f else 1f }
                             .clip(CircleShape)
                             .background(scheme.surfaceContainerHigh)
                             .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), CircleShape)
-                            .clickable(role = Role.Button) {
+                            .clickable(enabled = !live.ending, role = Role.Button) {
                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                 onCycleVoiceLang()
                             }
@@ -476,18 +536,26 @@ private fun MeetingCallPage(
                             .heightIn(min = 46.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .background(scheme.surfaceContainerHigh)
+                            .then(
+                                if (LocalAmoled.current) {
+                                    Modifier.border(1.dp, scheme.outlineVariant.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (draft.text.isEmpty()) {
                             Text(
-                                "Type to speak…",
+                                if (live.ending) "Saying goodbye…" else "Type to speak…",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = scheme.onSurfaceVariant,
                             )
                         }
                         BasicTextField(
                             state = draft,
+                            enabled = !live.ending,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                             cursorBrush = SolidColor(scheme.primary),
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
@@ -500,7 +568,7 @@ private fun MeetingCallPage(
                         )
                     }
 
-                    val canSend = draft.text.isNotBlank() && !live.replyQueueFull
+                    val canSend = draft.text.isNotBlank() && !live.replyQueueFull && !live.ending
                     Box(
                         Modifier
                             .size(46.dp)
@@ -525,12 +593,20 @@ private fun MeetingCallPage(
 @Composable
 private fun CallerBubble(entry: MeetingTranscript.Entry.Caller) {
     val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
         Column(
             Modifier
                 .widthIn(max = 310.dp)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp))
+                .clip(shape)
                 .background(scheme.surfaceContainerHigh)
+                .then(
+                    if (LocalAmoled.current) {
+                        Modifier.border(1.dp, scheme.outlineVariant.copy(alpha = 0.25f), shape)
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .animateContentSize(),
         ) {
@@ -621,10 +697,14 @@ private fun QuickReplyStrip(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
     val scheme = MaterialTheme.colorScheme
-    val replies = remember(callContext) { MeetingReplies.forContext(callContext) }
-    val recordedIds = remember(callContext) {
-        replies.filter { MeetingReplies.isRecorded(context, it.id) }.map { it.id }.toSet()
+    val replies = remember(callContext, inspecting) {
+        if (inspecting) MeetingReplies.forContext(callContext) else MeetingReplies.forContext(context, callContext)
+    }
+    val recordedIds = remember(callContext, replies, inspecting) {
+        if (inspecting) emptySet()
+        else replies.filter { MeetingReplies.isRecorded(context, it.id) }.map { it.id }.toSet()
     }
     LazyRow(
         modifier = modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.45f },
